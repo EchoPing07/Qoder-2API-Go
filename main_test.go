@@ -1,950 +1,620 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"qoder2api/auth"
-	"qoder2api/bridge"
-	"qoder2api/models"
-	"qoder2api/stats"
-	"qoder2api/store"
+	"qoder2api/internal/proxy"
+	"qoder2api/internal/scheduler"
+	"qoder2api/internal/store"
+	"qoder2api/internal/upstream"
 )
 
-func TestHealthHandler(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
+func mockCatalogFetch(_ context.Context, region string) (map[string]any, error) {
+	if region == upstream.RegionGlobal {
+		return map[string]any{
+			"chat": []any{
+				map[string]any{
+					"key":               "claude_4_5_sonnet",
+					"display_name":      "Claude-Sonnet-4.5",
+					"enable":            true,
+					"price_factor":      1.5,
+					"max_input_tokens":  200000,
+					"max_output_tokens": 16384,
+					"thinking_config": map[string]any{
+						"enabled": map[string]any{
+							"is_default": true,
+							"efforts": map[string]any{
+								"low":   map[string]any{},
+								"high":  map[string]any{"is_default": true},
+								"xhigh": map[string]any{},
+							},
+						},
+					},
+				},
+			},
+		}, nil
+	}
+	return map[string]any{
+		"chat": []any{
+			map[string]any{
+				"key":              "qmodel_latest",
+				"display_name":     "Qwen4-Max",
+				"enable":           true,
+				"price_factor":     0.4,
+				"max_input_tokens": 1000000,
+				"thinking_config": map[string]any{
+					"disabled": map[string]any{"is_default": false},
+					"enabled": map[string]any{
+						"is_default": true,
+						"efforts": map[string]any{
+							"low":  map[string]any{},
+							"high": map[string]any{"is_default": true},
+						},
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func doReq(t *testing.T, h http.Handler, method, path string, body any, headers map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		switch v := body.(type) {
+		case string:
+			buf.WriteString(v)
+		default:
+			if err := json.NewEncoder(&buf).Encode(v); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.RemoteAddr = "127.0.0.1:45678"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeJSONMap(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode JSON: %v (body=%s)", err, string(raw))
+	}
+	return m
+}
+
+func TestAdminAPIAndWebUIRoutesCoexist(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApp(store.ResolveDataPaths(dir, ""), appOptions{
+		version:     "v2.0.0-test",
+		catalogOpts: []upstream.CatalogOption{upstream.WithCatalogFetchFunc(mockCatalogFetch)},
+	})
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Fatalf("newApp: %v", err)
 	}
-	h := healthHandler(s)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.shutdown(ctx)
+	})
 
-	w := httptest.NewRecorder()
-	h(w, httptest.NewRequest("GET", "/health", nil))
-	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp["status"] != "ok" {
-		t.Errorf("expected status ok, got %v", resp["status"])
-	}
-	if resp["has_pat"] != false {
-		t.Errorf("expected has_pat=false without PAT, got %v", resp["has_pat"])
-	}
-	if int(resp["chat_timeout_seconds"].(float64)) != store.DefaultChatTimeoutSeconds {
-		t.Errorf("expected default chat timeout %d, got %v", store.DefaultChatTimeoutSeconds, resp["chat_timeout_seconds"])
+	cases := []struct {
+		method string
+		path   string
+		code   int
+	}{
+		{http.MethodGet, "/", http.StatusFound},
+		{http.MethodGet, "/health", http.StatusOK},
+		{http.MethodPost, "/health", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/admin", http.StatusOK},
+		{http.MethodGet, "/admin/models", http.StatusOK},
+		{http.MethodGet, "/admin/accounts", http.StatusOK},
+		{http.MethodGet, "/admin/keys", http.StatusOK},
+		{http.MethodGet, "/admin/logs", http.StatusOK},
+		{http.MethodGet, "/admin/settings", http.StatusOK},
+		{http.MethodGet, "/admin/assets/app.js", http.StatusOK},
+		{http.MethodGet, "/admin/assets/app.css", http.StatusOK},
+		{http.MethodGet, "/admin/assets/alpine.js", http.StatusOK},
+		{http.MethodGet, "/admin/api/auth/status", http.StatusOK},
+		{http.MethodGet, "/admin/api/stats", http.StatusUnauthorized},
+		{http.MethodPost, "/admin/api/login", http.StatusBadRequest},
+		// Legacy v1 endpoints must be absent.
+		{http.MethodGet, "/admin/api/pat", http.StatusNotFound},
+		{http.MethodPost, "/admin/api/pat", http.StatusNotFound},
+		{http.MethodGet, "/admin/api/auth", http.StatusNotFound},
+		{http.MethodPost, "/admin/api/accounts/switch", http.StatusNotFound},
+		{http.MethodPost, "/admin/api/accounts/weight", http.StatusNotFound},
+		{http.MethodPost, "/admin/api/accounts/auto", http.StatusNotFound},
+		{http.MethodPost, "/admin/api/accounts/check", http.StatusNotFound},
 	}
 
-	s.SetPAT("pat-x")
-	w = httptest.NewRecorder()
-	h(w, httptest.NewRequest("GET", "/health", nil))
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp["has_pat"] != true {
-		t.Errorf("expected has_pat=true with PAT, got %v", resp["has_pat"])
+	for _, c := range cases {
+		rec := doReq(t, a.handler, c.method, c.path, nil, nil)
+		if rec.Code != c.code {
+			t.Errorf("%s %s = %d, want %d (body=%s)", c.method, c.path, rec.Code, c.code, rec.Body.String())
+		}
+		if c.path == "/" && rec.Header().Get("Location") != "/admin" {
+			t.Errorf("GET / Location = %q, want /admin", rec.Header().Get("Location"))
+		}
 	}
 }
 
-func TestHealthHandlerMethodNotAllowed(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
+func TestLegacyMigrationAndEndToEndApp(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "data.json")
+	migratedPassword := "legacy-pass-2026"
+	migratedKey := "sk-migrated-e2e-key-0001"
+
+	legacyPayload := map[string]any{
+		"host":                 "127.0.0.1",
+		"port":                 19090,
+		"password":             migratedPassword,
+		"cors_enabled":         true,
+		"cors_origins":         "https://client.example.com",
+		"chat_timeout_seconds": 150,
+		"idle_timeout_seconds": 240,
+		"log_retention_days":   30,
+		"log_max_entries":      1500,
+		"checkin_time":         "09:30",
+		"api_keys": []map[string]any{
+			{"id": "key-mig-1", "key": migratedKey, "note": "Migrated Key", "created_at": 1700000000},
+		},
+		"accounts": []map[string]any{
+			{
+				"id":         "acc-cn-1",
+				"pat":        "pat-cn-migrated-secret-1111",
+				"note":       "CN Primary",
+				"region":     "cn",
+				"created_at": 1700000001,
+				"snapshot": map[string]any{
+					"remaining":        1200,
+					"total":            2000,
+					"plan":             "Pro",
+					"is_exceeded":      false,
+					"next_reset_at_ms": time.Now().Add(48 * time.Hour).UnixMilli(),
+					"checked_at":       time.Now().Unix(),
+				},
+			},
+			{
+				"id":         "acc-gl-1",
+				"pat":        "pat-gl-migrated-secret-2222",
+				"note":       "GL Primary",
+				"region":     "global",
+				"created_at": 1700000002,
+				"snapshot": map[string]any{
+					"remaining":        800,
+					"total":            1000,
+					"plan":             "Pro",
+					"is_exceeded":      false,
+					"next_reset_at_ms": time.Now().Add(48 * time.Hour).UnixMilli(),
+					"checked_at":       time.Now().Unix(),
+				},
+			},
+		},
+		"logs": []map[string]any{
+			{
+				"id": 1, "key_id": "key-mig-1", "key_note": "Migrated Key",
+				"model": "Qwen4-Max", "stream": false, "account_id": "acc-cn-1",
+				"account_note": "CN Primary", "region": "cn", "status_code": 200,
+				"created_at": 1700001000,
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(legacyPayload, "", "  ")
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Fatalf("marshal legacy data.json: %v", err)
 	}
-	w := httptest.NewRecorder()
-	healthHandler(s)(w, httptest.NewRequest("POST", "/health", nil))
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Errorf("expected 405, got %d", w.Code)
+	if err := os.WriteFile(legacyPath, raw, 0o600); err != nil {
+		t.Fatalf("write legacy data.json: %v", err)
 	}
-}
 
-// A PAT change must notify the recorder (so the previous account's cached
-// snapshot is dropped). Decision: the hook fires only when a previously
-// configured PAT is replaced or cleared (p.pat != "" && p.pat != pat); the
-// very first PAT has no stale snapshot to drop, and repeated reads of the same
-// PAT must stay quiet.
-func TestBridgeProviderFiresPatChangeHook(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
+	var chatCallsMu sync.Mutex
+	var chatModels []string
+	var chatAccounts []string
+
+	paths := store.ResolveDataPaths(dir, "")
+	a, err := newApp(paths, appOptions{
+		version:     "v2.1.0",
+		catalogOpts: []upstream.CatalogOption{upstream.WithCatalogFetchFunc(mockCatalogFetch)},
+		proxyOpts: []proxy.Option{proxy.WithChatFunc(func(_ context.Context, client *upstream.Client, w http.ResponseWriter, reqBody map[string]any, opts upstream.ChatOptions) error {
+			chatCallsMu.Lock()
+			chatModels = append(chatModels, opts.ExternalModel)
+			chatAccounts = append(chatAccounts, client.ID())
+			chatCallsMu.Unlock()
+
+			w.Header().Set("Content-Type", "application/json")
+			return json.NewEncoder(w).Encode(map[string]any{
+				"id":     "chatcmpl-test",
+				"object": "chat.completion",
+				"model":  opts.ExternalModel,
+				"choices": []map[string]any{
+					{"index": 0, "message": map[string]any{"role": "assistant", "content": "ok"}, "finish_reason": "stop"},
+				},
+			})
+		})},
+	})
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Fatalf("newApp: %v", err)
 	}
-	p := newBridgeProvider(s)
-	calls := 0
-	p.setOnPatChange(func() { calls++ })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := a.shutdown(ctx); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	})
 
-	s.SetPAT("pat-a")
-	p.currentBridge()
-	if calls != 0 {
-		t.Errorf("the first PAT must not fire the change hook, got %d calls", calls)
+	// 1. Verify legacy migration artifacts.
+	if _, err := os.Stat(paths.ConfigPath); err != nil {
+		t.Fatalf("config.json missing after migration: %v", err)
 	}
-	p.currentBridge()
-	if calls != 0 {
-		t.Errorf("an unchanged PAT must not fire the hook, got %d calls", calls)
+	if _, err := os.Stat(paths.DBPath); err != nil {
+		t.Fatalf("qoder2api.db missing after migration: %v", err)
 	}
-
-	s.SetPAT("pat-b")
-	p.currentBridge()
-	if calls != 1 {
-		t.Errorf("switching PAT must fire the hook exactly once, got %d calls", calls)
+	if _, err := os.Stat(legacyPath + ".bak"); err != nil {
+		t.Fatalf("data.json.bak missing after migration: %v", err)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("data.json still exists after migration (err=%v)", err)
 	}
 
-	s.SetPAT("")
-	if p.currentBridge() != nil {
-		t.Error("expected no bridge once the PAT is cleared")
+	// 2. Admin login with migrated plaintext password (now bcrypt in config.json).
+	loginRec := doReq(t, a.handler, http.MethodPost, "/admin/api/login", map[string]string{"password": migratedPassword}, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("migrated login status = %d, want 200 (body=%s)", loginRec.Code, loginRec.Body.String())
 	}
-	if calls != 2 {
-		t.Errorf("clearing the PAT must fire the hook once, got %d calls", calls)
+	badLogin := doReq(t, a.handler, http.MethodPost, "/admin/api/login", map[string]string{"password": "wrong-password"}, nil)
+	if badLogin.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password status = %d, want 401", badLogin.Code)
 	}
-	// A subsequent fetch with no PAT must stay quiet.
-	p.currentBridge()
-	if calls != 2 {
-		t.Errorf("an already-cleared PAT must not fire the hook again, got %d calls", calls)
+	var sessionCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == "admin_session" {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("missing admin_session cookie")
+	}
+
+	// 3. Authenticated Admin API checks.
+	acctsRec := doReq(t, a.handler, http.MethodGet, "/admin/api/accounts", nil, nil, sessionCookie)
+	if acctsRec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/api/accounts = %d: %s", acctsRec.Code, acctsRec.Body.String())
+	}
+	acctsJSON := decodeJSONMap(t, acctsRec.Body.Bytes())
+	acctList, _ := acctsJSON["accounts"].([]any)
+	if len(acctList) != 2 {
+		t.Fatalf("migrated account count = %d, want 2", len(acctList))
+	}
+
+	keysRec := doReq(t, a.handler, http.MethodGet, "/admin/api/keys", nil, nil, sessionCookie)
+	if keysRec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/api/keys = %d: %s", keysRec.Code, keysRec.Body.String())
+	}
+	keysJSON := decodeJSONMap(t, keysRec.Body.Bytes())
+	keyList, _ := keysJSON["keys"].([]any)
+	if len(keyList) != 1 {
+		t.Fatalf("migrated key count = %d, want 1", len(keyList))
+	}
+
+	cfgRec := doReq(t, a.handler, http.MethodGet, "/admin/api/config", nil, nil, sessionCookie)
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/api/config = %d: %s", cfgRec.Code, cfgRec.Body.String())
+	}
+	cfgJSON := decodeJSONMap(t, cfgRec.Body.Bytes())
+	for _, field := range []string{"reasoning_guard_enabled", "reasoning_mismatch_mode", "reasoning_none_fallback"} {
+		if _, ok := cfgJSON[field]; !ok {
+			t.Errorf("GET /admin/api/config missing D21 field %q", field)
+		}
+	}
+	if cfgJSON["cors_enabled"] != true || cfgJSON["cors_origins"] != "https://client.example.com" {
+		t.Errorf("unexpected migrated CORS config: %v", cfgJSON)
+	}
+
+	// 4. WebUI HTML pages.
+	for _, p := range []string{"/admin", "/admin/models", "/admin/accounts"} {
+		pageRec := doReq(t, a.handler, http.MethodGet, p, nil, nil)
+		if pageRec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", p, pageRec.Code)
+		}
+		if ct := pageRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Errorf("GET %s Content-Type = %q, want text/html", p, ct)
+		}
+	}
+
+	// 5. Health + CORS + /v1/models auth & dynamic dual-region output.
+	healthRec := doReq(t, a.handler, http.MethodGet, "/health", nil, map[string]string{
+		"Origin": "https://client.example.com",
+	})
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("GET /health = %d, want 200", healthRec.Code)
+	}
+	if got := healthRec.Header().Get("Access-Control-Allow-Origin"); got != "https://client.example.com" {
+		t.Errorf("CORS header = %q, want https://client.example.com", got)
+	}
+
+	unauthModels := doReq(t, a.handler, http.MethodGet, "/v1/models", nil, nil)
+	if unauthModels.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/models without key = %d, want 401", unauthModels.Code)
+	}
+
+	authHdr := map[string]string{"Authorization": "Bearer " + migratedKey}
+	modelsRec := doReq(t, a.handler, http.MethodGet, "/v1/models", nil, authHdr)
+	if modelsRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/models with migrated key = %d: %s", modelsRec.Code, modelsRec.Body.String())
+	}
+	modelsJSON := decodeJSONMap(t, modelsRec.Body.Bytes())
+	dataArr, _ := modelsJSON["data"].([]any)
+	seenModels := map[string]bool{}
+	for _, item := range dataArr {
+		if m, ok := item.(map[string]any); ok {
+			if id, ok := m["id"].(string); ok {
+				seenModels[id] = true
+			}
+		}
+	}
+	if !seenModels["qwen4-max"] || !seenModels["gl/claude-sonnet-4.5"] {
+		t.Fatalf("unexpected /v1/models IDs: %v", seenModels)
+	}
+
+	// Admin models endpoint now sees populated dual-region catalogs too.
+	adminModelsRec := doReq(t, a.handler, http.MethodGet, "/admin/api/models", nil, nil, sessionCookie)
+	if adminModelsRec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/api/models = %d: %s", adminModelsRec.Code, adminModelsRec.Body.String())
+	}
+	adminModelsJSON := decodeJSONMap(t, adminModelsRec.Body.Bytes())
+	regionsMap, _ := adminModelsJSON["regions"].(map[string]any)
+	if regionsMap["cn"] == nil || regionsMap["global"] == nil {
+		t.Fatalf("GET /admin/api/models missing cn/global regions: %v", adminModelsJSON)
+	}
+
+	// 6. Chat completions: missing model -> 400; gl/ mixed-case -> canonical lowercase gl/claude-sonnet-4.5.
+	missingModelRec := doReq(t, a.handler, http.MethodPost, "/v1/chat/completions", map[string]any{
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	}, authHdr)
+	if missingModelRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /v1/chat/completions missing model = %d, want 400 (%s)", missingModelRec.Code, missingModelRec.Body.String())
+	}
+
+	chatRec := doReq(t, a.handler, http.MethodPost, "/v1/chat/completions", map[string]any{
+		"model":    "GL/Claude-Sonnet-4.5",
+		"messages": []map[string]any{{"role": "user", "content": "hello"}},
+	}, authHdr)
+	if chatRec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/chat/completions = %d, want 200 (%s)", chatRec.Code, chatRec.Body.String())
+	}
+	chatCallsMu.Lock()
+	if len(chatModels) != 1 || chatModels[0] != "gl/claude-sonnet-4.5" || chatAccounts[0] != "acc-gl-1" {
+		t.Errorf("unexpected routed chat call: models=%v accounts=%v", chatModels, chatAccounts)
+	}
+	chatCallsMu.Unlock()
+
+	// 7. Legacy /admin/api/pat must return 404/405 even when authenticated.
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		patRec := doReq(t, a.handler, method, "/admin/api/pat", nil, nil, sessionCookie)
+		if patRec.Code != http.StatusNotFound && patRec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s /admin/api/pat = %d, want 404 or 405", method, patRec.Code)
+		}
 	}
 }
 
-// Shutdown must join the account refresher before triggering the stats loop's
-// final flush: the account loop may still be mid-fetch, and a
-// SetAccount/SetBillingCycle landing after that flush would be lost on exit.
-func TestStopBackgroundLoopsOrdersAccountBeforeFlush(t *testing.T) {
-	accountStop := make(chan struct{})
-	statsStop := make(chan struct{})
-	accountDone := make(chan struct{})
-	statsDone := make(chan struct{})
+func TestGracefulShutdownOrderAndNoLeaks(t *testing.T) {
+	dir := t.TempDir()
+	paths := store.ResolveDataPaths(dir, "")
 
-	order := make(chan string, 2)
-	// Models an in-flight account fetch: it notices its stop signal only after
-	// this delay, and its last write lands just before accountDone closes.
-	go func() {
-		<-accountStop
-		time.Sleep(50 * time.Millisecond)
-		order <- "account-stopped"
-		close(accountDone)
-	}()
-	// Models the stats loop, which performs the final flush on stop.
-	go func() {
-		<-statsStop
-		order <- "final-flush"
-		close(statsDone)
-	}()
+	reqEntered := make(chan struct{})
+	releaseReq := make(chan struct{})
 
-	stopBackgroundLoops(&sync.Once{}, accountStop, statsStop, accountDone, statsDone)
-
-	if got := <-order; got != "account-stopped" {
-		t.Fatalf("expected the account loop to finish first, got %q", got)
-	}
-	if got := <-order; got != "final-flush" {
-		t.Errorf("expected the final flush after the account join, got %q", got)
-	}
-}
-
-// A second stop request (a future "second signal forces exit" path, or a
-// duplicate call) must block until the first stop finishes and then return
-// without panicking on a double close of the stop channels.
-func TestStopBackgroundLoopsIsIdempotent(t *testing.T) {
-	accountStop := make(chan struct{})
-	statsStop := make(chan struct{})
-	accountDone := make(chan struct{})
-	statsDone := make(chan struct{})
-
-	order := make(chan string, 2)
-	go func() {
-		<-accountStop
-		order <- "account-stopped"
-		close(accountDone)
-	}()
-	go func() {
-		<-statsStop
-		order <- "final-flush"
-		close(statsDone)
-	}()
-
-	once := &sync.Once{}
-	stopBackgroundLoops(once, accountStop, statsStop, accountDone, statsDone)
-
-	// A second call must neither panic nor run the body again: it returns as
-	// soon as the Once has fired.
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		stopBackgroundLoops(once, accountStop, statsStop, accountDone, statsDone)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a repeated stopBackgroundLoops call did not return")
+	a, err := newApp(paths, appOptions{
+		version:     "v2.0.0-shutdown",
+		catalogOpts: []upstream.CatalogOption{upstream.WithCatalogFetchFunc(mockCatalogFetch)},
+		schedulerOpts: []scheduler.Option{
+			scheduler.WithCatalogStartupDelay(time.Hour),
+			scheduler.WithCatalogRefreshInterval(time.Hour),
+			scheduler.WithProbeTickInterval(time.Hour),
+			scheduler.WithCheckinTickInterval(time.Hour),
+			scheduler.WithMaintenanceInterval(time.Hour),
+		},
+		proxyOpts: []proxy.Option{proxy.WithChatFunc(func(ctx context.Context, client *upstream.Client, w http.ResponseWriter, reqBody map[string]any, opts upstream.ChatOptions) error {
+			close(reqEntered)
+			<-releaseReq
+			w.Header().Set("Content-Type", "application/json")
+			return json.NewEncoder(w).Encode(map[string]any{
+				"id":     "chatcmpl-drain",
+				"object": "chat.completion",
+				"model":  opts.ExternalModel,
+				"choices": []map[string]any{
+					{"index": 0, "message": map[string]any{"role": "assistant", "content": "drained"}, "finish_reason": "stop"},
+				},
+			})
+		})},
+	})
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
 	}
 
-	if got := <-order; got != "account-stopped" {
-		t.Fatalf("expected the account loop to finish first, got %q", got)
+	if err := a.store.CreateAccount(&store.Account{
+		ID:             "acc-drain-1",
+		PAT:            "pat-drain-secret",
+		Region:         "cn",
+		TotalRemaining: 100,
+	}); err != nil {
+		t.Fatalf("CreateAccount: %v", err)
 	}
-	if got := <-order; got != "final-flush" {
-		t.Errorf("expected the final flush after the account join, got %q", got)
+	a.pool.Load()
+	key, err := a.keys.Create("sk-drain-test-key", "drain")
+	if err != nil {
+		t.Fatalf("keys.Create: %v", err)
 	}
-	select {
-	case extra := <-order:
-		t.Errorf("the stop body ran more than once: %q", extra)
-	default:
-	}
-}
 
-// shutdown must not return before the HTTP drain completes. Cancelling the drain
-// context early (as an earlier version did with a deferred cancel) turns
-// graceful shutdown into an immediate abort of every in-flight streaming
-// response on SIGTERM.
-func TestShutdownWaitsForDrain(t *testing.T) {
-	// A real server with a handler that outlives the background-loop join, so
-	// the test exercises the actual srv.Shutdown contract rather than a stub.
-	handlerEntered := make(chan struct{})
-	release := make(chan struct{})
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(handlerEntered)
-		<-release
-		io.WriteString(w, "complete")
-	})}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatalf("net.Listen: %v", err)
 	}
-	defer ln.Close()
-	go srv.Serve(ln)
-
-	type resp struct {
-		body string
-		err  error
-	}
-	clientDone := make(chan resp, 1)
+	a.sched.Start()
+	serveDone := make(chan error, 1)
 	go func() {
-		r, err := http.Get("http://" + ln.Addr().String() + "/")
+		serveDone <- a.srv.Serve(ln)
+	}()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+
+	respCh := make(chan *http.Response, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/v1/chat/completions",
+			strings.NewReader(`{"model":"qwen4-max","messages":[{"role":"user","content":"drain"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key.Key)
+		resp, err := client.Do(req)
 		if err != nil {
-			clientDone <- resp{err: err}
+			errCh <- err
 			return
 		}
-		defer r.Body.Close()
-		b, err := io.ReadAll(r.Body)
-		clientDone <- resp{body: string(b), err: err}
+		respCh <- resp
 	}()
-	<-handlerEntered
 
-	accountStop := make(chan struct{})
-	statsStop := make(chan struct{})
-	accountDone := make(chan struct{})
-	statsDone := make(chan struct{})
-	// Both loops stop immediately, so the join adds no delay: any early return
-	// would come from the cancelled drain context alone.
-	close(accountDone)
-	close(statsDone)
+	select {
+	case <-reqEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight request to enter chat handler")
+	}
 
-	shutdownErr := make(chan error, 1)
-	returned := make(chan struct{})
+	// Start shutdown while the request is in-flight: HTTP drain must wait for it.
+	shutDone := make(chan error, 1)
 	go func() {
-		defer close(returned)
-		shutdown(shutdownErr, srv, &sync.Once{}, accountStop, statsStop, accountDone, statsDone)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutDone <- a.shutdown(ctx)
 	}()
 
-	// The in-flight request must still be served: the drain has to wait for it.
 	select {
-	case <-returned:
-		t.Fatal("shutdown returned before the in-flight request completed")
-	case <-time.After(150 * time.Millisecond):
+	case err := <-shutDone:
+		t.Fatalf("shutdown returned before in-flight HTTP request completed: %v", err)
+	case <-time.After(60 * time.Millisecond):
 	}
-	close(release)
+
+	close(releaseReq)
 
 	select {
-	case got := <-clientDone:
-		if got.err != nil {
-			t.Fatalf("in-flight request failed: %v", got.err)
+	case err := <-errCh:
+		t.Fatalf("in-flight HTTP request failed: %v", err)
+	case resp := <-respCh:
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "drained") {
+			t.Fatalf("unexpected in-flight response: %d %s", resp.StatusCode, string(body))
 		}
-		if got.body != "complete" {
-			t.Errorf("truncated response body %q; the drain was cancelled early", got.body)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("in-flight request never completed")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight HTTP response")
 	}
+
 	select {
-	case err := <-shutdownErr:
+	case err := <-shutDone:
 		if err != nil {
-			t.Errorf("shutdown error: %v", err)
+			t.Fatalf("shutdown error: %v", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("shutdown never reported")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for shutdown")
 	}
-}
 
-// The PAT-change clear and the account loop's write must be mutually exclusive:
-// an in-flight refresh that already passed its PAT check must not resurrect the
-// previous account after the hook cleared it.
-func TestApplyAccountWriteIsAtomicWithPatClear(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
+	if err := <-serveDone; err != nil && err != http.ErrServerClosed {
+		t.Fatalf("Serve returned unexpected error: %v", err)
+	}
+
+	// Idempotent second shutdown call must succeed immediately.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if err := a.shutdown(ctx2); err != nil {
+		t.Fatalf("second shutdown error: %v", err)
+	}
+
+	client.CloseIdleConnections()
+
+	// Verify zero leaked internal worker goroutines remain.
+	leaked := waitForNoInternalGoroutines(t, 2*time.Second)
+	if leaked != "" {
+		t.Fatalf("leaked internal goroutines after shutdown:\n%s", leaked)
+	}
+
+	// Verify SQLite closed cleanly and persisted the drained request log before close.
+	db, err := sql.Open("sqlite", paths.DBPath)
 	if err != nil {
-		t.Fatalf("store.New: %v", err)
+		t.Fatalf("reopen sqlite: %v", err)
 	}
-	s.SetPAT("pat-a")
-	p := newBridgeProvider(s)
-	rec := stats.NewRecorder(nil)
+	defer db.Close()
 
-	// Simulate: the refresh for pat-a finished fetching and is about to write.
-	rec.SetAccount(&stats.Account{Plan: "PLAN_A", Tag: "A"})
-
-	// The admin switches to pat-b, which clears the snapshot.
-	s.SetPAT("pat-b")
-	clearAccountOnPatChange(rec)
-
-	// The in-flight write for pat-a must now be rejected inside the lock.
-	if applyAccountWrite(rec, p, "pat-a", 0, &stats.Account{Plan: "PLAN_A", Tag: "A"}) {
-		t.Error("a snapshot for the replaced PAT was written after the clear")
+	var integrity string
+	if err := db.QueryRow(`PRAGMA integrity_check;`).Scan(&integrity); err != nil || integrity != "ok" {
+		t.Fatalf("sqlite integrity_check = %q, err=%v", integrity, err)
 	}
-	if got := rec.Report().Account; got != nil {
-		t.Errorf("the previous PAT's account was resurrected: %+v", got)
+	var logCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM request_logs WHERE model = 'qwen4-max' AND status_code = 200;`).Scan(&logCount); err != nil {
+		t.Fatalf("query request_logs: %v", err)
 	}
-
-	// The current PAT's snapshot is accepted.
-	if !applyAccountWrite(rec, p, "pat-b", 0, &stats.Account{Plan: "PLAN_B", Tag: "B"}) {
-		t.Error("the current PAT's snapshot was rejected")
-	}
-	if got := rec.Report().Account; got == nil || got.Plan != "PLAN_B" {
-		t.Errorf("expected the current PAT's account, got %+v", got)
+	if logCount != 1 {
+		t.Fatalf("persisted request_logs count = %d, want 1 (async proxy log was not drained)", logCount)
 	}
 }
 
-// The protection the §22 fix must actually deliver: after the admin switches
-// PAT, a refresh that FAILS must not leave the previous account on the panel.
-// The hook clears the snapshot at switch time, so the failure branch of
-// applyAccount (which has nothing to write) cannot resurrect it.
-//
-// This exercises the real wiring — provider.setOnPatChange → clearAccountOnPatChange
-// — rather than the hook in isolation, because the bug was that the wiring was
-// missing entirely.
-func TestPatSwitchDoesNotShowPreviousAccountWhenNewRefreshFails(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
-	}
-	rec := stats.NewRecorder(nil)
-	p := newBridgeProvider(s)
-	p.setOnPatChange(func() { clearAccountOnPatChange(rec) })
-
-	// PAT A is configured and its refresh has populated the panel.
-	s.SetPAT("pat-a")
-	p.currentBridge()
-	if !applyAccountWrite(rec, p, "pat-a", 0, &stats.Account{Plan: "PLAN_A", Tag: "A"}) {
-		t.Fatal("the initial PAT's snapshot was rejected")
-	}
-	if got := rec.Report().Account; got == nil || got.Tag != "A" {
-		t.Fatalf("expected account A before the switch, got %+v", got)
-	}
-
-	// The admin switches to pat-b. B's first refresh then fails: applyAccount
-	// returns early on the nil status and writes nothing.
-	s.SetPAT("pat-b")
-	p.currentBridge() // fires the hook
-	// applyAccount's failure branch performs no write, so nothing follows here.
-
-	// A's account must be gone even though B never produced one.
-	if got := rec.Report().Account; got != nil {
-		t.Errorf("the previous PAT's account survived a failed refresh: %+v", got)
-	}
-	// And the stale A snapshot must still be rejected if a write were attempted.
-	if applyAccountWrite(rec, p, "pat-a", 0, &stats.Account{Plan: "PLAN_A", Tag: "A"}) {
-		t.Error("a late write for the replaced PAT was accepted")
-	}
-	if got := rec.Report().Account; got != nil {
-		t.Errorf("a late write resurrected the previous PAT's account: %+v", got)
-	}
-}
-
-// Issue #20: pinned routing must send every request to the chosen account,
-// but a hard-exhausted pin must not take the whole service offline.
-func TestRouterPinnedAccount(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	if err := s.SetPinnedAccount(acc2); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 6; i++ {
-		if id := pickWith(p, "m", models.RegionDefault, nil); id != acc2 {
-			t.Fatalf("pinned routing picked %q, want %q", id, acc2)
-		}
-	}
-	// A stale pin is cleared on load, and deleting the pinned account clears it.
-	if err := s.DeleteAccount(acc2); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.GetAutoSwitch().PinnedAccountID; got != "" {
-		t.Errorf("deleting the pinned account left pin = %q", got)
-	}
-	if id := pickWith(p, "m", models.RegionDefault, nil); id != acc1 {
-		t.Errorf("after unpinning expected the sole survivor %q, got %q", acc1, id)
-	}
-}
-
-func TestRouterPinnedAccountFallsBackWhenExhausted(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	if err := s.SetPinnedAccount(acc1); err != nil {
-		t.Fatal(err)
-	}
-	p.markAccountFailure(acc1, time.Now().Add(time.Hour).Unix())
-	if id := pickWith(p, "m", models.RegionDefault, nil); id != acc2 {
-		t.Errorf("exhausted pin must fall back to a healthy account, got %q", id)
-	}
-}
-
-// The account loop must refresh every pool entry's stats partition, not just
-// the active account's aggregate snapshot.
-func TestApplyAccountWriteForEveryPoolEntry(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	accA, _ := s.AddAccount("pt-a", "一号")
-	accB, _ := s.AddAccount("pt-b", "二号")
-	p := newBridgeProvider(s)
-	rec := stats.NewRecorder(nil)
-
-	// The loop probes every pool entry in rotation, guarded by that entry's
-	// own PAT; an inactive account must still get its own snapshot.
-	if !applyAccountWriteFor(rec, p, accB.ID, accB.PAT, 0, &stats.Account{Tag: "Free"}) {
-		t.Fatal("an inactive account refresh was rejected")
-	}
-	if got := rec.ReportFor(accB.ID).Account; got == nil || got.Tag != "Free" {
-		t.Errorf("inactive account B missing its subscription snapshot: %+v", got)
-	}
-	if got := rec.ReportFor(accA.ID).Account; got != nil {
-		t.Errorf("account A must not inherit B's snapshot: %+v", got)
-	}
-	// A is the active account, so the legacy aggregate must stay empty until
-	// its own probe runs rather than showing B's plan.
-	if got := rec.Report().Account; got != nil {
-		t.Errorf("aggregate must not show B as the active account's plan: %+v", got)
-	}
-}
-
-// ═══ Multi-account routing ═══
-
-// newRouteTestPool builds a provider + store with a two-account pool:
-// acc1 (remaining 10, active), acc2 (remaining 80), auto-switch enabled at 20.
-func newRouteTestPool(t *testing.T) (*bridgeProvider, *store.Store, string, string) {
+func waitForNoInternalGoroutines(t *testing.T, timeout time.Duration) string {
 	t.Helper()
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
+	prefixes := []string{
+		"qoder2api/internal/scheduler.",
+		"qoder2api/internal/pool.",
+		"qoder2api/internal/proxy.",
+		"qoder2api/internal/apikey.",
+		"qoder2api/internal/admin.",
 	}
-	acc1, _ := s.AddAccount("pt-a", "一号")
-	acc2, _ := s.AddAccount("pt-b", "二号")
-	s.SetAccountSnapshot(acc1.ID, &store.AccountSnapshot{Remaining: 50, Total: 100, CheckedAt: time.Now().Unix()})
-	s.SetAccountSnapshot(acc2.ID, &store.AccountSnapshot{Remaining: 80, Total: 100, CheckedAt: time.Now().Unix()})
-	s.SetAutoSwitch(true, 20)
-	p := newBridgeProvider(s)
-	return p, s, acc1.ID, acc2.ID
-}
-
-// pickWith is a test helper: route once and return the chosen account ID.
-func pickWith(p *bridgeProvider, model string, filter models.RegionFilter, exclude map[string]bool) string {
-	acc, _, ok := p.router.pick("key-1", model, "seed", filter, exclude)
-	if !ok {
-		return ""
-	}
-	return acc.ID
-}
-
-// TestRouterRoundRobinSpreads 轮询：连续请求在不同账号间交替，不集中在同一账号。
-func TestRouterRoundRobinSpreads(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]int{}
-	for i := 0; i < 10; i++ {
-		id := pickWith(p, "Qwen3.8-Flash", models.RegionDefault, nil)
-		if id == "" {
-			t.Fatal("no route")
-		}
-		seen[id]++
-	}
-	if seen[acc1] == 0 || seen[acc2] == 0 {
-		t.Errorf("round-robin must use both accounts, got %+v", seen)
-	}
-	if seen[acc1] < 4 || seen[acc2] < 4 {
-		t.Errorf("round-robin distribution too skewed: %+v", seen)
-	}
-}
-
-// TestRouterStickyReusesThenRotates 粘性：同一会话连续命中同一账号，达到上限后轮换。
-func TestRouterStickyReusesThenRotates(t *testing.T) {
-	p, s, _, _ := newRouteTestPool(t)
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategySticky
-	cfg.StickyLimit = 3
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	// Same conversation seed for every pick (sticky keys on it).
-	pickSame := func() string {
-		acc, _, ok := p.router.pick("key-1", "m", "conv-1", models.RegionDefault, nil)
-		if !ok {
-			t.Fatal("no route")
-		}
-		return acc.ID
-	}
-	// First pick + successful bind pins the conversation to account A.
-	first := pickSame()
-	_, stickyKey, _ := p.router.pick("key-1", "m", "conv-1", models.RegionDefault, nil)
-	// The pick above already bound? No: bind only happens on success. Bind
-	// explicitly to simulate the first success.
-	stickyKey = stickyKeyFor("key-1", "conv-1")
-	p.router.bind(stickyKey, first)
-
-	// Reuses stay on A until count exceeds StickyLimit.
-	for i := 0; i < cfg.StickyLimit; i++ {
-		if got := pickSame(); got != first {
-			t.Fatalf("sticky reuse %d = %q, want %q", i, got, first)
-		}
-	}
-	// The next pick rotates to the other account.
-	if got := pickSame(); got == first {
-		t.Errorf("after StickyLimit the router must rotate, still on %q", got)
-	}
-}
-
-// TestRouterDefaultRegionPrefersCN 无前缀默认国内；池里无国内账号时跨区。
-func TestRouterDefaultRegionPrefersCN(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cn, _ := s.AddAccountWithRegion("pt-cn", "", "cn")
-	gl, _ := s.AddAccountWithRegion("pt-gl", "", "global")
-	s.SetAutoSwitch(true, 20)
-	p := newBridgeProvider(s)
-
-	for i := 0; i < 6; i++ {
-		if id := pickWith(p, "m", models.RegionDefault, nil); id != cn.ID {
-			t.Fatalf("default filter must prefer CN, got %q", id)
-		}
-	}
-	// cn/ pins CN; gl/ pins global.
-	if id := pickWith(p, "m", models.RegionGlobal, nil); id != gl.ID {
-		t.Errorf("global filter = %q, want %q", id, gl.ID)
-	}
-	if id := pickWith(p, "m", models.RegionCN, nil); id != cn.ID {
-		t.Errorf("cn filter = %q, want %q", id, cn.ID)
-	}
-	// auto balances across both.
-	seen := map[string]bool{}
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	_ = s.SetAutoSwitchConfig(cfg)
-	for i := 0; i < 6; i++ {
-		seen[pickWith(p, "m", models.RegionAuto, nil)] = true
-	}
-	if !seen[cn.ID] || !seen[gl.ID] {
-		t.Errorf("auto must span both regions, got %+v", seen)
-	}
-}
-
-// TestRouterDefaultFallsBackWhenNoCN 只有国际账号时，无前缀请求跨区落到国际账号。
-func TestRouterDefaultFallsBackWhenNoCN(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gl, _ := s.AddAccountWithRegion("pt-gl", "", "global")
-	s.SetAutoSwitch(true, 20)
-	p := newBridgeProvider(s)
-	if id := pickWith(p, "m", models.RegionDefault, nil); id != gl.ID {
-		t.Errorf("default with no CN account must fall back to global, got %q", id)
-	}
-}
-
-// TestRouterExcludesLowCreditsAndCooldown 低于阈值或冷却中的账号不接新请求。
-func TestRouterExcludesLowCreditsAndCooldown(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	// acc1 剩余 10 <= 阈值 20 -> 排除；只剩 acc2。
-	s.SetAccountSnapshot(acc1, &store.AccountSnapshot{Remaining: 10, Total: 100, CheckedAt: time.Now().Unix()})
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 4; i++ {
-		if id := pickWith(p, "m", models.RegionDefault, nil); id != acc2 {
-			t.Fatalf("low-credit account must be excluded, got %q", id)
-		}
-	}
-	// acc2 也进冷却 -> 无可用路由。
-	p.router.markFailure(acc2)
-	if id := pickWith(p, "m", models.RegionDefault, nil); id != "" {
-		t.Errorf("all accounts cooling must yield no route, got %q", id)
-	}
-	_ = acc1
-}
-
-// TestRouterExcludeSetSkipsFailedAccount 失败重试时被排除的账号不再选中。
-func TestRouterExcludeSetSkipsFailedAccount(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	exclude := map[string]bool{acc1: true}
-	for i := 0; i < 4; i++ {
-		if id := pickWith(p, "m", models.RegionDefault, exclude); id != acc2 {
-			t.Fatalf("excluded account selected: %q", id)
-		}
-	}
-}
-
-// TestFailoverRoutesToAnotherAccount chat 路径 failover：失败号冷却并排除，
-// 请求改投另一账号，返回其 bridge。
-func TestFailoverRoutesToAnotherAccount(t *testing.T) {
-	p, s, acc1, acc2 := newRouteTestPool(t)
-	req := bridge.ResolveRequest{APIKey: "sk-test", Model: "m", Region: models.RegionDefault}
-	// 用真实 key 才能通过 LookupKey。
-	key, _ := s.AddKey("sk-test", "")
-	_ = key
-	next := p.handleChatFailover(acc1, req, map[string]bool{})
-	if next == nil {
-		t.Fatal("failover should route to another account")
-	}
-	if next.AccountID == acc1 {
-		t.Errorf("failover must not reuse the failed account")
-	}
-	// 失败号进冷却快照。
-	if snap := p.snapshotFor(acc1); snap == nil || snap.CooldownUntil <= time.Now().Unix() {
-		t.Errorf("failed account not cooling: %+v", snap)
-	}
-	_ = acc2
-}
-
-// TestApplyQuotaOrgOnlyAccountNotZeroed 纯组织包账号（Teams）的 userQuota
-// 上游恒为 0/0：快照必须采用组织包而非被清零（PR #6 修复的回归）。
-func TestApplyQuotaOrgOnlyAccountNotZeroed(t *testing.T) {
-	p, _, acc1, _ := newRouteTestPool(t)
-	p.applyQuotaToSnapshot(acc1, &auth.AccountStatus{
-		UserQuota:          &auth.Quota{Total: 0, Remaining: 0},
-		OrgResourcePackage: &auth.OrgResourcePackage{Cap: 1000, Remaining: 800, Available: true},
-	})
-	snap := p.snapshots[acc1]
-	if snap.Total != 1000 || snap.Remaining != 800 {
-		t.Errorf("org-only snapshot = total %.0f / remaining %.0f, want 1000 / 800", snap.Total, snap.Remaining)
-	}
-}
-
-// TestApplyQuotaUnavailableOrgPackageExcluded 组织包对本成员不可用时
-// 不计入额度；没有其他可用池则快照为零（被动扣减因此 no-op，不猜测）。
-func TestApplyQuotaUnavailableOrgPackageExcluded(t *testing.T) {
-	p, _, acc1, _ := newRouteTestPool(t)
-	p.applyQuotaToSnapshot(acc1, &auth.AccountStatus{
-		UserQuota:          &auth.Quota{Total: 0, Remaining: 0},
-		OrgResourcePackage: &auth.OrgResourcePackage{Cap: 1000, Remaining: 800, Available: false},
-	})
-	snap := p.snapshots[acc1]
-	if snap.Total != 0 || snap.Remaining != 0 {
-		t.Errorf("unavailable org package must not count: total %.0f / remaining %.0f", snap.Total, snap.Remaining)
-	}
-}
-
-// TestSumSpendablePools 多池求和与负余额 clamp 的口径。
-func TestSumSpendablePools(t *testing.T) {
-	cases := []struct {
-		name          string
-		st            *auth.AccountStatus
-		wantTotal     float64
-		wantRemaining float64
-	}{
-		{
-			name: "all pools",
-			st: &auth.AccountStatus{
-				UserQuota:          &auth.Quota{Total: 100, Remaining: 60},
-				AddOnQuota:         &auth.Quota{Total: 50, Remaining: 50},
-				OrgResourcePackage: &auth.OrgResourcePackage{Cap: 1000, Remaining: 800, Available: true},
-			},
-			wantTotal:     1150,
-			wantRemaining: 910,
-		},
-		{
-			name: "zero-total pools are absent",
-			st: &auth.AccountStatus{
-				UserQuota:  &auth.Quota{Total: 0, Remaining: 0},
-				AddOnQuota: &auth.Quota{Total: 0, Remaining: 10}, // 零总额池不计入，其余额也不计
-			},
-			wantTotal:     0,
-			wantRemaining: 0,
-		},
-		{
-			name: "over-drawn pool clamped at zero",
-			st: &auth.AccountStatus{
-				UserQuota: &auth.Quota{Total: 100, Remaining: -20},
-			},
-			wantTotal:     100,
-			wantRemaining: 0,
-		},
-		{
-			name:          "nil status pools",
-			st:            &auth.AccountStatus{},
-			wantTotal:     0,
-			wantRemaining: 0,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			total, remaining := sumSpendablePools(tc.st)
-			if total != tc.wantTotal || remaining != tc.wantRemaining {
-				t.Errorf("sumSpendablePools = total %.0f / remaining %.0f, want %.0f / %.0f",
-					total, remaining, tc.wantTotal, tc.wantRemaining)
+	deadline := time.Now().Add(timeout)
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		stack := string(buf[:n])
+		var bad []string
+		for _, block := range strings.Split(stack, "\n\n") {
+			for _, p := range prefixes {
+				if strings.Contains(block, p) {
+					bad = append(bad, block)
+					break
+				}
 			}
-		})
-	}
-}
-
-// TestApplyQuotaHardExhaustedCoolsUntilReset 权威校正把硬耗尽冷却到下次重置点，
-// 恢复后清除冷却。
-func TestApplyQuotaHardExhaustedCoolsUntilReset(t *testing.T) {
-	p, _, acc1, _ := newRouteTestPool(t)
-	resetMs := time.Now().Add(48 * time.Hour).UnixMilli()
-	p.applyQuotaToSnapshot(acc1, &auth.AccountStatus{
-		UserQuota:       &auth.Quota{Total: 100, Remaining: 0},
-		IsQuotaExceeded: true,
-		NextResetAtMs:   resetMs,
-	})
-	snap := p.snapshots[acc1]
-	if snap.CooldownUntil != resetMs/1000 {
-		t.Errorf("cooldown = %d, want reset %d", snap.CooldownUntil, resetMs/1000)
-	}
-	// 恢复
-	p.applyQuotaToSnapshot(acc1, &auth.AccountStatus{
-		UserQuota:       &auth.Quota{Total: 100, Remaining: 50},
-		IsQuotaExceeded: false,
-	})
-	if p.snapshots[acc1].CooldownUntil != 0 {
-		t.Error("recovered account must clear the cooldown")
-	}
-}
-
-// TestFlushAccountSnapshots 被动扣减的内存快照按 30s 循环批量落盘。
-func TestFlushAccountSnapshots(t *testing.T) {
-	p, s, acc1, _ := newRouteTestPool(t)
-	// 种子内存快照并扣减（不开自动切，免得切走）
-	s.SetAutoSwitch(false, 20)
-	p.snapMu.Lock()
-	p.snapshots[acc1] = &store.AccountSnapshot{Remaining: 50, Total: 100, CheckedAt: 1}
-	p.snapMu.Unlock()
-	p.deductCredits(acc1, 10)
-	p.flushAccountSnapshots()
-	var got *store.AccountSnapshot
-	for _, acc := range s.ListAccounts() {
-		if acc.ID == acc1 {
-			got = acc.Snapshot
 		}
-	}
-	if got == nil || got.Remaining != 40 {
-		t.Errorf("flushed snapshot = %+v, want remaining 40", got)
-	}
-	// 无快照时是 no-op（不写盘）
-	if err := p.store.SaveSnapshots(nil); err != nil {
-		t.Errorf("empty flush = %v", err)
-	}
-}
-
-// TestDeductCreditsWithoutBaseline 无权威基线（无快照）时被动扣减是 no-op，不猜测。
-func TestDeductCreditsWithoutBaseline(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	acc, _ := s.AddAccount("pt-x", "")
-	s.SetAutoSwitch(true, 20)
-	p := newBridgeProvider(s)
-	p.deductCredits(acc.ID, 5) // 无快照：不能崩、不能切
-	if s.GetActiveAccountID() != acc.ID {
-		t.Error("deduction without baseline must not switch")
-	}
-	if p.snapshots[acc.ID] != nil {
-		t.Error("deduction without baseline must not fabricate a snapshot")
-	}
-}
-
-// TestRouterWeightedDistribution 权重不同时按比例分配（平滑加权轮询）。
-func TestRouterWeightedDistribution(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, _ := s.AddAccount("pt-a", "A")
-	b, _ := s.AddAccount("pt-b", "B")
-	s.SetAutoSwitch(true, 20)
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	// A 权重 3，B 权重 1 → 期望约 3:1。
-	if err := s.SetAccountWeight(a.ID, 3); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetAccountWeight(b.ID, 1); err != nil {
-		t.Fatal(err)
-	}
-	p := newBridgeProvider(s)
-	counts := map[string]int{}
-	const n = 40
-	for i := 0; i < n; i++ {
-		id := pickWith(p, "m", models.RegionDefault, nil)
-		counts[id]++
-	}
-	ratio := float64(counts[a.ID]) / float64(counts[b.ID])
-	if ratio < 2.5 || ratio > 3.5 {
-		t.Errorf("weight 3:1 distribution off: A=%d B=%d ratio=%.2f", counts[a.ID], counts[b.ID], ratio)
-	}
-}
-
-// TestRouterEqualWeightsEven 权重相同时退化为均分。
-func TestRouterEqualWeightsEven(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, _ := s.AddAccount("pt-a", "A")
-	b, _ := s.AddAccount("pt-b", "B")
-	s.SetAutoSwitch(true, 20)
-	cfg := s.GetAutoSwitch()
-	cfg.Strategy = store.StrategyRoundRobin
-	if err := s.SetAutoSwitchConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	p := newBridgeProvider(s)
-	counts := map[string]int{}
-	for i := 0; i < 20; i++ {
-		counts[pickWith(p, "m", models.RegionDefault, nil)]++
-	}
-	if counts[a.ID] != 10 || counts[b.ID] != 10 {
-		t.Errorf("equal weights must split evenly: A=%d B=%d", counts[a.ID], counts[b.ID])
-	}
-}
-
-// -- Daily check-in scheduling --
-
-func TestCheckinSlot(t *testing.T) {
-	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.Local)
-	got, ok := checkinSlot("09:00", "acct-1", now)
-	if !ok {
-		t.Fatal("checkinSlot returned !ok for a valid time")
-	}
-	if got.Hour() != 9 || got.Minute() != 0 || got.Day() != 18 {
-		t.Errorf("unexpected slot: %v", got)
-	}
-	if _, ok := checkinSlot("bad", "acct-1", now); ok {
-		t.Error("checkinSlot accepted an invalid time")
-	}
-}
-
-func TestCheckinDue(t *testing.T) {
-	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.Local)
-	base := store.Account{ID: "a1", PAT: "p", AutoCheckin: true}
-
-	// Disabled auto check-in is never due.
-	off := base
-	off.AutoCheckin = false
-	if checkinDue(off, "09:00", now) {
-		t.Error("account without AutoCheckin must not be due")
-	}
-	// Before the configured time: not due.
-	if checkinDue(base, "13:00", now) {
-		t.Error("account must not be due before its slot")
-	}
-	// After the slot, never checked: due.
-	if !checkinDue(base, "09:00", now) {
-		t.Error("account must be due after its slot when never checked")
-	}
-	// Already succeeded today: not due.
-	done := base
-	done.LastCheckinAt = time.Date(2026, 10, 18, 9, 1, 0, 0, time.Local).Unix()
-	done.LastCheckinStatus = "success"
-	if checkinDue(done, "09:00", now) {
-		t.Error("account already checked in today must not be due")
-	}
-	// Errored recently: within the 30-minute retry cooldown, not due.
-	errored := base
-	errored.LastCheckinAt = now.Add(-10 * time.Minute).Unix()
-	errored.LastCheckinStatus = "error"
-	if checkinDue(errored, "09:00", now) {
-		t.Error("account in retry cooldown must not be due")
-	}
-	// Errored long ago: due for retry.
-	erroredOld := base
-	erroredOld.LastCheckinAt = now.Add(-1 * time.Hour).Unix()
-	erroredOld.LastCheckinStatus = "error"
-	if !checkinDue(erroredOld, "09:00", now) {
-		t.Error("account past retry cooldown must be due")
-	}
-}
-
-func TestTryAcquireCheckinGuard(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
-	}
-	p := newBridgeProvider(s)
-	if !p.tryAcquireCheckin("a1") {
-		t.Fatal("first acquire should succeed")
-	}
-	if p.tryAcquireCheckin("a1") {
-		t.Error("second concurrent acquire must be rejected")
-	}
-	p.releaseCheckin("a1")
-	if !p.tryAcquireCheckin("a1") {
-		t.Error("acquire after release should succeed")
-	}
-}
-
-func TestCheckinRegionSupported(t *testing.T) {
-	for _, r := range []string{"", "cn", "global"} {
-		if !CheckinRegionSupported(r) {
-			t.Errorf("region %q must be check-in supported", r)
+		if len(bad) == 0 {
+			return ""
 		}
-	}
-}
-
-func TestCheckinDueIncludesGlobal(t *testing.T) {
-	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.Local)
-	acc := store.Account{ID: "g1", PAT: "p", Region: "global", AutoCheckin: true}
-	if !checkinDue(acc, "09:00", now) {
-		t.Error("global account with auto check-in must be due after its slot")
-	}
-}
-
-// 修改备注不应重建 bridge：备注只是展示用的标签，重建会丢掉已预热的会话与
-// 机器指纹。PAT / 区域变化仍然重建。
-func TestBridgeForAccountIgnoresNote(t *testing.T) {
-	s, err := store.New(t.TempDir() + "/data.json")
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
-	}
-	acc, err := s.AddAccount("pt-note", "旧备注")
-	if err != nil {
-		t.Fatalf("AddAccount: %v", err)
-	}
-	p := newBridgeProvider(s)
-
-	b1 := p.bridgeForAccount(*acc)
-	snap := *acc
-	snap.Note = "新备注"
-	b2 := p.bridgeForAccount(snap)
-	if b1 != b2 {
-		t.Error("a note change must reuse the existing bridge")
-	}
-	if got := b2.Label(); !strings.Contains(got, "新备注") {
-		t.Errorf("reused bridge label = %q, want the new note", got)
-	}
-
-	snap.Region = "global"
-	if b3 := p.bridgeForAccount(snap); b3 == b1 {
-		t.Error("a region change must rebuild the bridge")
+		if time.Now().After(deadline) {
+			return strings.Join(bad, "\n\n")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
