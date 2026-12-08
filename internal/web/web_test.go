@@ -99,6 +99,10 @@ func TestLoginPageStructure(t *testing.T) {
 		if !strings.Contains(html, `<p class="login-brand-title">`) {
 			t.Errorf("%s: 品牌标题应为 <p class=\"login-brand-title\">", p.Key)
 		}
+		wantSub := `<p class="login-sub">将 Qoder AI 服务转化为兼容 OpenAI 格式的 API<br>双区模型目录 &amp; 智能号池网关</p>`
+		if !strings.Contains(html, wantSub) {
+			t.Errorf("%s: 登录页副标题应拆成两行 %q", p.Key, wantSub)
+		}
 	}
 }
 
@@ -515,14 +519,23 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 		`手动刷新模型`,
 		`modelRegionFilter`,
 		`modelKeyword`,
+		`模型多模态情况请自行确认`,
+		`<th>关闭思考</th>`,
+		`<th>思考等级</th>`,
 		`m.max_output_tokens > 0 ? fmtModelTokens(m.max_output_tokens) : '—'`,
 		`m.context_options`,
 		`m.thinking.can_disable ? '可关闭' : '强制思考'`,
-		`ef === m.thinking.default_effort ? ef + '★' : ef`,
+		`modelThinkingEfforts(m)`,
+		`<span class="effort-pill" x-text="ef"></span>`,
 		`modelPriceText(m, true)`,
 	} {
 		if !strings.Contains(modelsHTML, want) {
 			t.Errorf("模型页缺少 %s", want)
+		}
+	}
+	for _, bad := range []string{`x-show="m.is_vl"`, `x-show="m.is_new"`, `★`, `is-default`} {
+		if strings.Contains(modelsHTML, bad) {
+			t.Errorf("模型页不应保留 %s", bad)
 		}
 	}
 
@@ -553,7 +566,7 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 
 	keysHTML := readEmbedded(t, pageFS, "pages/keys.html")
 	keysJS := readEmbedded(t, assetFS, "assets/pages/keys.js")
-	for _, want := range []string{`x-text="callBase"`, `x-text="callChat"`, `x-text="callModels"`, `x-text="callCurl"`} {
+	for _, want := range []string{`x-text="callBase"`, `x-text="callChat"`, `x-text="callModels"`, `x-text="callCurl"`, `editKeyNote(k)`, `saveKeyNote()`} {
 		if !strings.Contains(keysHTML, want) {
 			t.Errorf("密钥页缺少 %s", want)
 		}
@@ -676,7 +689,7 @@ global.document = {
   documentElement: { classList: { toggle: function () {} } },
   body: { dataset: { page: 'home' } },
   querySelectorAll: function () { return navLinks; },
-  title: 'Qoder-2API · 主页',
+  title: 'Qoder 2API Go · 主页',
 };
 global.matchMedia = function () { return { matches: false, addEventListener: function () {} }; };
 global.window = { addEventListener: function () {}, scrollTo: function () {} };
@@ -711,6 +724,23 @@ if (inst.modelPriceText({ is_free: false, has_price: true, price_factor: 0.4 }, 
 if (inst.modelPriceText({ is_free: false, has_price: false, price_factor: 0 }, true) !== '—') fail('未知倍率应显示 —');
 if (inst.fmtModelTokens(0) !== '—') fail('max_output_tokens=0 必须显示 —');
 if (inst.fmtModelTokens(1000000) !== '1M') fail('1000000 应格式化为 1M');
+
+// 验证思考等级列表（可关闭显示 off，强制思考不显示 off）
+const effCanDisable = inst.modelThinkingEfforts({ thinking: { has_config: true, can_disable: true, default_on: true, efforts: ['low', 'medium', 'xhigh'], default_effort: 'medium' } });
+if (effCanDisable.join(',') !== 'off,low,medium,xhigh') {
+  fail('可关闭思考模型等级异常: ' + JSON.stringify(effCanDisable));
+}
+const effForced = inst.modelThinkingEfforts({ thinking: { has_config: true, can_disable: false, default_on: true, efforts: ['low', 'high', 'max'], default_effort: 'high' } });
+if (effForced.join(',') !== 'low,high,max') {
+  fail('强制思考模型等级异常: ' + JSON.stringify(effForced));
+}
+const effOffOnly = inst.modelThinkingEfforts({ thinking: { has_config: true, can_disable: true, default_on: true, efforts: [] } });
+if (effOffOnly.join(',') !== 'off') {
+  fail('仅开关无档位模型应显示 off: ' + JSON.stringify(effOffOnly));
+}
+if (inst.modelThinkingEfforts({ thinking: { has_config: false } }).length !== 0) {
+  fail('无思考配置模型应返回空数组');
+}
 
 Object.keys(PAGES).forEach(function (k) {
   const orig = PAGES[k].load;
@@ -758,7 +788,27 @@ global.fetch = async function () {
 try { await inst.api('/admin/api/login', { method: 'POST' }); } catch (e) { loginErr = e.message; }
 if (loginErr !== '密码错误' || Object.keys(inst.entered).length === 0) fail('/admin/api/login 401 异常');
 
-// 5) 删除密钥调用 DELETE /admin/api/keys?id=k1
+// 5) 修改密钥备注调用 POST /admin/api/keys/note
+let noteURL = '', noteMethod = '', noteBody = null;
+global.fetch = async function (url, opts) {
+  if ((opts && opts.method) === 'POST') {
+    noteURL = url;
+    noteMethod = opts.method;
+    noteBody = JSON.parse(opts.body || '{}');
+    return { ok: true, status: 200, json: async function () { return { status: 'ok' }; } };
+  }
+  return { ok: true, status: 200, json: async function () { return { keys: [] }; } };
+};
+inst.editKeyNote({ id: 'k1', note: '旧备注' });
+if (!inst.keyNoteModal || inst.keyNoteForm.id !== 'k1' || inst.keyNoteForm.note !== '旧备注') fail('editKeyNote 状态异常');
+inst.keyNoteForm.note = '  新备注  ';
+await inst.saveKeyNote();
+await new Promise(function (r) { setTimeout(r, 0); });
+if (noteURL !== '/admin/api/keys/note' || noteMethod !== 'POST' || !noteBody || noteBody.id !== 'k1' || noteBody.note !== '新备注' || inst.keyNoteModal !== false) {
+  fail('saveKeyNote 请求异常: ' + JSON.stringify({ noteURL, noteMethod, noteBody, open: inst.keyNoteModal }));
+}
+
+// 6) 删除密钥调用 DELETE /admin/api/keys?id=k1
 loads.length = 0;
 let deleted = '';
 global.fetch = async function (url, opts) {

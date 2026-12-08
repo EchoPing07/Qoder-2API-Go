@@ -25,7 +25,7 @@
       <section class="login-brand">
         <p class="login-brand-title"><a href="{{.Repo}}" target="_blank" rel="noreferrer" title="在 GitHub 打开项目主页">{{.Brand}}</a></p>
         <p class="login-ver"><span>{{.Version}}</span></p>
-        <p class="login-sub">双区模型目录 &amp; 智能号池网关 · 将 Qoder AI 服务转化为兼容 OpenAI 格式的 API</p>
+        <p class="login-sub">将 Qoder AI 服务转化为兼容 OpenAI 格式的 API<br>双区模型目录 &amp; 智能号池网关</p>
       </section>
       <section class="login-form-col">
         <h1 class="login-h1">登录</h1>
@@ -52,12 +52,9 @@
 
   <!-- 移动端顶栏 -->
   <header class="topbar">
-    <button class="btn btn-ghost btn-icon" @click="mobileNav=true" aria-label="打开导航" x-html="ic('menu')"></button>
+    <button type="button" class="btn btn-ghost btn-icon" @click="mobileNav=true" aria-label="打开导航" x-html="ic('menu')"></button>
     <a class="logo" href="{{.Repo}}" target="_blank" rel="noreferrer" title="在 GitHub 打开项目主页">{{.Brand}}</a>
-    <button class="btn btn-outline btn-sm" @click="cycleTheme()" :title="'点击切换主题（当前：'+themeLabel+'）'">
-      <span class="ic" x-html="ic(theme==='light'?'sun':theme==='dark'?'moon':'monitor')"></span>
-      <span x-text="themeLabel"></span>
-    </button>
+    <button type="button" class="btn btn-ghost btn-icon" @click="cycleTheme()" :title="'切换主题（当前：'+themeLabel+'）'" :aria-label="'切换主题（当前：'+themeLabel+'）'" x-html="ic(theme==='light'?'sun':theme==='dark'?'moon':'monitor')"></button>
   </header>
 
   <!-- 侧边栏 -->
@@ -70,13 +67,15 @@
 {{.Nav}}
     </nav>
     <div class="side-foot">
-      <div class="side-actions">
-        <button class="btn btn-outline btn-sm" @click="cycleTheme()" :title="'点击切换主题（当前：'+themeLabel+'）'">
-          <span class="ic" x-html="ic(theme==='light'?'sun':theme==='dark'?'moon':'monitor')"></span>
-          <span x-text="themeLabel"></span>
-        </button>
-        <button class="btn btn-outline btn-sm" @click="logout()"><span class="ic" x-html="ic('logout')"></span>退出</button>
+      <div class="theme-seg" role="radiogroup" aria-label="外观主题">
+        <button type="button" class="theme-seg-btn" :class="{'is-active':theme==='light'}" role="radio" :aria-checked="theme==='light'?'true':'false'" @click="setTheme('light')" title="浅色" aria-label="浅色主题"><span class="ic" x-html="ic('sun')"></span></button>
+        <button type="button" class="theme-seg-btn" :class="{'is-active':theme==='dark'}" role="radio" :aria-checked="theme==='dark'?'true':'false'" @click="setTheme('dark')" title="深色" aria-label="深色主题"><span class="ic" x-html="ic('moon')"></span></button>
+        <button type="button" class="theme-seg-btn" :class="{'is-active':theme==='system'}" role="radio" :aria-checked="theme==='system'?'true':'false'" @click="setTheme('system')" title="跟随系统" aria-label="跟随系统主题"><span class="ic" x-html="ic('monitor')"></span></button>
       </div>
+      <button type="button" class="side-logout" @click="logout()" title="退出登录">
+        <span class="ic" x-html="ic('logout')"></span>
+        <span>退出</span>
+      </button>
     </div>
   </aside>
 

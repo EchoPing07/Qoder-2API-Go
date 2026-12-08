@@ -51,6 +51,16 @@ func TestCreateListDeleteAndValidate(t *testing.T) {
 	if !ok || info.ID != k2.ID || info.Note != "custom" {
 		t.Fatalf("Validate failed: ok=%v info=%+v", ok, info)
 	}
+	if err := mgr.UpdateNote(k2.ID, "  updated-note  "); err != nil {
+		t.Fatalf("UpdateNote: %v", err)
+	}
+	info, ok = mgr.Validate(k2.Key)
+	if !ok || info.ID != k2.ID || info.Note != "updated-note" {
+		t.Fatalf("Validate after UpdateNote failed: ok=%v info=%+v", ok, info)
+	}
+	if err := mgr.UpdateNote("non-existent", "x"); !errors.Is(err, store.ErrKeyNotFound) {
+		t.Fatalf("expected ErrKeyNotFound for missing key, got %v", err)
+	}
 	if _, ok := mgr.Validate("sk-wrong"); ok {
 		t.Fatal("wrong key should not validate")
 	}

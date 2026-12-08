@@ -261,6 +261,7 @@ func TestAuthLifecycleRateLimitPasswordAndProtectedEndpoints(t *testing.T) {
 		{http.MethodPost, "/admin/api/models/refresh"},
 		{http.MethodGet, "/admin/api/keys"},
 		{http.MethodPost, "/admin/api/keys"},
+		{http.MethodPost, "/admin/api/keys/note"},
 		{http.MethodDelete, "/admin/api/keys?id=1"},
 		{http.MethodGet, "/admin/api/logs"},
 		{http.MethodGet, "/admin/api/stats"},
@@ -760,6 +761,22 @@ func TestKeysLogsAndStatsEndpoints(t *testing.T) {
 		t.Fatalf("keys len = %d, want 1", len(keysArr))
 	}
 	assertHasKeys(t, keysArr[0].(map[string]any), "id", "key", "note", "created_at", "total_requests", "total_tokens", "last_used_at")
+
+	rNote := h.do(http.MethodPost, "/admin/api/keys/note", map[string]string{"id": keyID, "note": "Cursor Pro"}, cookie)
+	if rNote.Code != http.StatusOK {
+		t.Fatalf("update key note = %d %s", rNote.Code, rNote.Body.String())
+	}
+	if rNoteMissing := h.do(http.MethodPost, "/admin/api/keys/note", map[string]string{"id": "missing", "note": "x"}, cookie); rNoteMissing.Code != http.StatusNotFound {
+		t.Fatalf("update missing key note = %d, want 404", rNoteMissing.Code)
+	}
+	if rNoteEmptyID := h.do(http.MethodPost, "/admin/api/keys/note", map[string]string{"id": "", "note": "x"}, cookie); rNoteEmptyID.Code != http.StatusBadRequest {
+		t.Fatalf("update key note empty id = %d, want 400", rNoteEmptyID.Code)
+	}
+	rList2 := h.do(http.MethodGet, "/admin/api/keys", nil, cookie)
+	keysArr2 := decodeMap(t, rList2)["keys"].([]any)
+	if got := keysArr2[0].(map[string]any)["note"]; got != "Cursor Pro" {
+		t.Fatalf("updated key note = %v, want Cursor Pro", got)
+	}
 
 	// 2. Seed accounts, stats, and logs
 	acc1, err := h.pool.AddAccount(context.Background(), "pt-stats-1", "Main", "cn")

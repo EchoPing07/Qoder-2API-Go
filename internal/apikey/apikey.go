@@ -129,6 +129,18 @@ func (m *Manager) Create(key, note string) (*store.APIKey, error) {
 	return entry, nil
 }
 
+// UpdateNote updates an API key's note and refreshes the in-memory cache so
+// authenticated requests immediately see the updated KeyInfo.Note.
+func (m *Manager) UpdateNote(id, note string) error {
+	if err := m.st.UpdateAPIKeyNote(id, strings.TrimSpace(note)); err != nil {
+		return err
+	}
+	if err := m.Reload(); err != nil {
+		slog.Warn("failed to refresh API key cache after note update", "error", err)
+	}
+	return nil
+}
+
 // Delete removes an API key by ID and refreshes the in-memory cache.
 func (m *Manager) Delete(id string) error {
 	if err := m.st.DeleteAPIKey(id); err != nil {

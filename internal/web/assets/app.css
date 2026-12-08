@@ -1,4 +1,4 @@
-/* ═══ Qoder-2API v2 管理后台样式 ═══ */
+/* ═══ Qoder 2API Go v2 管理后台样式 ═══ */
 :root{
   --radius:8px;
   /* 字号阶梯：11 / 12 / 13 / 14 / 16 / 20 / 24 / 28 */
@@ -232,9 +232,18 @@ tbody tr:hover{background:color-mix(in oklab,var(--secondary) 55%,transparent)}
 .nav-link.active{background:var(--secondary);color:var(--fg);font-weight:500}
 .nav-link .ic{width:20px;justify-content:center}
 .nav-link .ic svg{width:var(--icon);height:var(--icon)}
-.side-foot{flex-shrink:0;padding:12px 8px 2px;border-top:1px solid color-mix(in oklab,var(--sidebar-border) 70%,transparent)}
-.side-actions{display:flex;gap:8px}
-.side-actions .btn{flex:1}
+.side-foot{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 4px 2px;border-top:1px solid color-mix(in oklab,var(--sidebar-border) 70%,transparent)}
+/* 侧栏底部三态主题切换（浅色 / 深色 / 跟随系统）：与 .seg 同语言，收紧为纯图标槽，
+   与右侧轻量化退出按钮组成单行工具栏，保持侧栏整体的无框极简感。 */
+.theme-seg{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--secondary)}
+.theme-seg-btn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:24px;border:none;border-radius:6px;background:transparent;color:var(--muted-fg);cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
+.theme-seg-btn .ic svg{width:var(--icon-sm);height:var(--icon-sm)}
+.theme-seg-btn:hover:not(.is-active){color:var(--fg)}
+.theme-seg-btn.is-active{background:var(--popover);color:var(--fg);box-shadow:0 1px 2px rgb(0 0 0/.07),0 0 0 1px color-mix(in oklab,var(--border) 60%,transparent)}
+.dark .theme-seg-btn.is-active{background:oklch(.285 0 0);box-shadow:0 1px 2px rgb(0 0 0/.35),0 0 0 1px rgb(255 255 255/.06)}
+.side-logout{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:none;border-radius:7px;background:transparent;color:var(--muted-fg);font-size:var(--fs-xs);font-weight:500;font-family:inherit;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.side-logout .ic svg{width:var(--icon-sm);height:var(--icon-sm)}
+.side-logout:hover{background:var(--err-bg);color:var(--err-fg)}
 .topbar{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 14px;border-bottom:1px solid var(--border);background:var(--bg);position:sticky;top:0;z-index:30}
 @media(min-width:1024px){.topbar{display:none}}
 .content{min-height:100vh;display:flex;flex-direction:column}
@@ -248,7 +257,7 @@ tbody tr:hover{background:color-mix(in oklab,var(--secondary) 55%,transparent)}
 .login-main{flex:1;display:flex;align-items:center;justify-content:center;width:100%;max-width:1240px;margin:0 auto;padding:40px 24px}
 .login-grid{width:100%;display:grid;gap:40px;align-items:center;min-height:280px}
 .login-brand{position:relative;display:none;align-self:stretch;flex-direction:column;justify-content:center;align-items:center;min-width:0}
-.login-brand>*{width:100%;max-width:380px}
+.login-brand>*{width:100%;max-width:420px}
 .login-brand-title{font-size:var(--fs-2xl);font-weight:700;letter-spacing:-.02em}
 .login-ver{display:flex;margin-top:10px}
 .login-ver>span{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;background:var(--secondary);color:var(--muted-fg);font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-size:var(--fs-2xs);line-height:1.5;letter-spacing:.02em;overflow-wrap:anywhere}
@@ -299,10 +308,11 @@ tbody tr:hover{background:color-mix(in oklab,var(--secondary) 55%,transparent)}
 .model-copy-btn .ic svg{color:var(--muted-fg)}
 .effort-pills{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center}
 .effort-pill{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:4px;font-size:10px;font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;background:var(--secondary);color:var(--muted-fg);border:1px solid color-mix(in oklab,var(--border) 65%,transparent)}
-.effort-pill.is-default{background:var(--primary);color:var(--primary-fg);border-color:var(--primary);font-weight:600}
 .region-status-bar{display:grid;grid-template-columns:1fr;gap:10px}
 @media(min-width:640px){.region-status-bar{grid-template-columns:repeat(2,1fr)}}
 .region-status-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 15px;display:flex;flex-direction:column;gap:4px}
+.model-notice{display:flex;align-items:center;gap:7px;padding:8px 12px;margin-bottom:14px;border-radius:8px;background:var(--secondary);color:var(--muted-fg);font-size:var(--fs-xs);line-height:1.5}
+.model-notice .ic{color:var(--info-fg)}
 
 /* ── 账号池视图 ── */
 .quota-stack{display:flex;flex-direction:column;gap:4px;min-width:170px}

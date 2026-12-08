@@ -28,6 +28,7 @@ var expectedV2Endpoints = map[string]bool{
 	"/admin/api/models":                  true,
 	"/admin/api/models/refresh":          true,
 	"/admin/api/keys":                    true,
+	"/admin/api/keys/note":               true,
 	"/admin/api/logs":                    true,
 	"/admin/api/stats":                   true,
 	"/admin/api/config":                  true,

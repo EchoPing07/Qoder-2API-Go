@@ -30,6 +30,20 @@ PAGE('keys', {
       this.loadKeys();
     })();
   },
+  editKeyNote(k){
+    this.keyNoteForm = {id:k.id, note:k.note||''};
+    this.keyNoteModal = true;
+  },
+  async saveKeyNote(){
+    this.busy(async()=>{
+      await this.api('/admin/api/keys/note',{method:'POST',body:JSON.stringify({
+        id:this.keyNoteForm.id, note:(this.keyNoteForm.note||'').trim()
+      })});
+      this.toast('备注已更新','ok');
+      this.keyNoteModal = false;
+      this.loadKeys();
+    })();
+  },
   deleteKey(k){
     this.askConfirm('删除密钥','确定删除此密钥？此操作不可撤销。', ()=>{
       this.busy(async()=>{

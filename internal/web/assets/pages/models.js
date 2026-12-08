@@ -47,6 +47,18 @@ PAGE('models', {
     }
     return String(v);
   },
+  modelThinkingEfforts(m){
+    const t = m && m.thinking;
+    if(!t || !t.has_config) return [];
+    const list = [];
+    if(t.can_disable) list.push('off');
+    const efforts = Array.isArray(t.efforts) ? t.efforts : [];
+    for(const ef of efforts){
+      if(ef === 'off' && t.can_disable) continue;
+      list.push(ef);
+    }
+    return list;
+  },
 
   /* ── 进场 ── */
   load(){ this.loadModels(); },

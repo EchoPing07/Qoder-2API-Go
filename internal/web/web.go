@@ -76,7 +76,7 @@ var pages = []pageDef{
 
 // Brand 与 RepoURL：品牌名与项目主页的单一来源。
 const (
-	Brand   = "Qoder-2API"
+	Brand   = "Qoder 2API Go"
 	RepoURL = "https://github.com/EchoPing07/Qoder-2API-Go"
 )
 

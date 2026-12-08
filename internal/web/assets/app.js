@@ -1,4 +1,4 @@
-/* ═══ Qoder-2API v2 管理后台前端：共享层 ═══
+/* ═══ Qoder 2API Go v2 管理后台前端：共享层 ═══
  * 由 shell.html 以 <script defer> 引入；页面专属动作见 assets/pages/<key>.js（PAGE 注册）。
  * 当前页 key 由服务端写入 <body data-page="…">，见 internal/web/web.go。
  * 状态字段集中在共享层（同名成员不得在页面层重名覆盖）。
@@ -22,6 +22,7 @@ const ICONS = {
   menu:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
   check:'<path d="M20 6 9 17l-5-5"/>',
   alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   activity:'<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   type:'<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>',
   dollar:'<circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 6v2m0 8v2"/>',
@@ -87,6 +88,7 @@ function appShell(){
 
     /* 密钥状态 */
     keys:[], keyForm:{key:'',note:''}, keyModal:false,
+    keyNoteModal:false, keyNoteForm:{id:'',note:''},
 
     /* 日志状态 */
     logs:[], logTotal:0, logPage:1, logPageSize:20,
@@ -112,10 +114,14 @@ function appShell(){
       const dark = this.theme==='dark' || (this.theme==='system' && matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.classList.toggle('dark', dark);
     },
-    cycleTheme(){
-      this.theme = this.theme==='light'?'dark':this.theme==='dark'?'system':'light';
+    setTheme(t){
+      if(!['light','dark','system'].includes(t) || this.theme===t) return;
+      this.theme = t;
       localStorage.setItem('qoder2api:theme', this.theme);
       this.applyTheme();
+    },
+    cycleTheme(){
+      this.setTheme(this.theme==='light'?'dark':this.theme==='dark'?'system':'light');
     },
 
     /* ── 图标 ── */

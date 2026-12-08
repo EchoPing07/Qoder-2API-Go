@@ -114,6 +114,7 @@ func (a *Admin) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /admin/api/keys", a.requireAuth(a.handleListKeys))
 	mux.HandleFunc("POST /admin/api/keys", a.requireAuth(a.handleCreateKey))
+	mux.HandleFunc("POST /admin/api/keys/note", a.requireAuth(a.handleKeyNote))
 	mux.HandleFunc("DELETE /admin/api/keys", a.requireAuth(a.handleDeleteKey))
 
 	mux.HandleFunc("GET /admin/api/logs", a.requireAuth(a.handleLogs))
