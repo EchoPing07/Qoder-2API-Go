@@ -61,6 +61,7 @@ type statsResponse struct {
 	ByModel          []store.ModelStatRow `json:"by_model"`
 	ByAccount        []accountStatRow     `json:"by_account,omitempty"`
 	Hourly           []store.HourStatRow  `json:"hourly"`
+	RecentErrors     []store.RequestLog   `json:"recent_errors"`
 }
 
 func (a *Admin) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +84,7 @@ func (a *Admin) handleStats(w http.ResponseWriter, r *http.Request) {
 
 	rng := strings.ToLower(strings.TrimSpace(q.Get("range")))
 	switch rng {
-	case "24h", "7d", "30d":
+	case "24h", "7d", "30d", "90d":
 	default:
 		rng = "all"
 	}
@@ -160,6 +161,23 @@ func (a *Admin) buildAllTimeStats(accountID string, isAll bool, snaps []pool.Acc
 	if byModel == nil {
 		byModel = []store.ModelStatRow{}
 	}
+	errFilterAcc := ""
+	if !isAll {
+		errFilterAcc = accountID
+	}
+	recentErrRes, err := a.store.QueryLogs(store.LogFilter{
+		AccountID: errFilterAcc,
+		Status:    -1,
+		Page:      1,
+		PageSize:  10,
+	})
+	if err != nil {
+		return statsResponse{}, err
+	}
+	recentErrors := []store.RequestLog{}
+	if recentErrRes != nil && len(recentErrRes.Logs) > 0 {
+		recentErrors = recentErrRes.Logs
+	}
 
 	resp := statsResponse{
 		AccountID:        sum.AccountID,
@@ -175,6 +193,7 @@ func (a *Admin) buildAllTimeStats(accountID string, isAll bool, snaps []pool.Acc
 		AvgCredits:       sum.AvgCredits,
 		ByModel:          byModel,
 		Hourly:           hourly,
+		RecentErrors:     recentErrors,
 	}
 
 	if isAll {
@@ -218,6 +237,9 @@ func (a *Admin) buildRangeStats(accountID string, isAll bool, rng string, snapBy
 	case "30d":
 		window = 30 * 24 * time.Hour
 		days = 30
+	case "90d":
+		window = 90 * 24 * time.Hour
+		days = 90
 	}
 	cutoffUnix := now.Add(-window).Unix()
 
@@ -231,9 +253,10 @@ func (a *Admin) buildRangeStats(accountID string, isAll bool, rng string, snapBy
 	}
 
 	resp := statsResponse{
-		AccountID: accountID,
-		ByModel:   []store.ModelStatRow{},
-		Hourly:    []store.HourStatRow{},
+		AccountID:    accountID,
+		ByModel:      []store.ModelStatRow{},
+		Hourly:       []store.HourStatRow{},
+		RecentErrors: []store.RequestLog{},
 	}
 
 	modelMap := make(map[string]*store.ModelStatRow)
@@ -258,6 +281,9 @@ func (a *Admin) buildRangeStats(accountID string, isAll bool, rng string, snapBy
 		}
 		if isErr {
 			resp.FailedRequests++
+			if len(resp.RecentErrors) < 10 {
+				resp.RecentErrors = append(resp.RecentErrors, l)
+			}
 		}
 		if isBilled {
 			resp.BilledRequests++
@@ -334,6 +360,11 @@ func (a *Admin) buildRangeStats(accountID string, isAll bool, rng string, snapBy
 			if isBilled {
 				dr.BilledRequests++
 			}
+			tok := int64(l.TotalTokens)
+			if tok <= 0 {
+				tok = int64(l.PromptTokens + l.CompletionTokens)
+			}
+			dr.TotalTokens += tok
 			dr.Credits += credits
 		}
 	}
@@ -394,6 +425,7 @@ func (a *Admin) buildRangeStats(accountID string, isAll bool, rng string, snapBy
 				row.SuccessRequests = existing.SuccessRequests
 				row.FailedRequests = existing.FailedRequests
 				row.BilledRequests = existing.BilledRequests
+				row.TotalTokens = existing.TotalTokens
 				row.Credits = existing.Credits
 			}
 			buckets = append(buckets, row)

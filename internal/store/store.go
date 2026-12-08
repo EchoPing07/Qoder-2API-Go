@@ -1001,6 +1001,7 @@ func (s *Store) GetHourlyStats(accountID string, hours int, now time.Time) ([]Ho
 		COALESCE(SUM(CASE WHEN status_code>=200 AND status_code<400 AND error_msg='' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN status_code>=400 OR error_msg!='' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN billable=1 AND credits>0 THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN total_tokens>0 THEN total_tokens ELSE prompt_tokens+completion_tokens END),0),
 		COALESCE(SUM(CASE WHEN billable=1 THEN credits ELSE 0 END),0)
 		FROM request_logs`+where+` GROUP BY hr ORDER BY hr ASC`, args...)
 	if err != nil {
@@ -1011,7 +1012,7 @@ func (s *Store) GetHourlyStats(accountID string, hours int, now time.Time) ([]Ho
 	byHour := make(map[string]HourStatRow, hours)
 	for rows.Next() {
 		var r HourStatRow
-		if err := rows.Scan(&r.Hour, &r.TotalRequests, &r.SuccessRequests, &r.FailedRequests, &r.BilledRequests, &r.Credits); err != nil {
+		if err := rows.Scan(&r.Hour, &r.TotalRequests, &r.SuccessRequests, &r.FailedRequests, &r.BilledRequests, &r.TotalTokens, &r.Credits); err != nil {
 			return nil, err
 		}
 		byHour[r.Hour] = r
@@ -1030,6 +1031,7 @@ func (s *Store) GetHourlyStats(accountID string, hours int, now time.Time) ([]Ho
 			row.SuccessRequests = existing.SuccessRequests
 			row.FailedRequests = existing.FailedRequests
 			row.BilledRequests = existing.BilledRequests
+			row.TotalTokens = existing.TotalTokens
 			row.Credits = existing.Credits
 		}
 		out = append(out, row)

@@ -867,11 +867,16 @@ func TestKeysLogsAndStatsEndpoints(t *testing.T) {
 	assertHasKeys(t, sAll,
 		"account_id", "total_requests", "success_requests", "failed_requests", "success_rate",
 		"billed_requests", "prompt_tokens", "completion_tokens", "cached_tokens", "credits",
-		"avg_credits", "cycle_credits", "cycle_start_ms", "next_reset_ms", "by_model", "by_account", "hourly",
+		"avg_credits", "cycle_credits", "cycle_start_ms", "next_reset_ms", "by_model", "by_account", "hourly", "recent_errors",
 	)
 	if int(sAll["total_requests"].(float64)) != 3 || len(sAll["by_account"].([]any)) != 2 || len(sAll["hourly"].([]any)) != 24 {
 		t.Fatalf("unexpected all stats: %v", sAll)
 	}
+	if len(sAll["recent_errors"].([]any)) != 1 {
+		t.Fatalf("expected 1 recent error in all stats, got %v", sAll["recent_errors"])
+	}
+	hourly0 := sAll["hourly"].([]any)[0].(map[string]any)
+	assertHasKeys(t, hourly0, "hour", "label", "total_requests", "total_tokens", "credits")
 
 	rStatsAcc1 := h.do(http.MethodGet, "/admin/api/stats?account_id="+acc1.ID, nil, cookie)
 	if rStatsAcc1.Code != http.StatusOK {
@@ -904,6 +909,14 @@ func TestKeysLogsAndStatsEndpoints(t *testing.T) {
 	s30d := decodeMap(t, rStats30d)
 	if int(s30d["total_requests"].(float64)) != 3 || len(s30d["hourly"].([]any)) != 30 {
 		t.Fatalf("30d stats mismatch: %v", s30d)
+	}
+	if len(s30d["recent_errors"].([]any)) != 1 {
+		t.Fatalf("30d recent_errors mismatch: %v", s30d["recent_errors"])
+	}
+	rStats90d := h.do(http.MethodGet, "/admin/api/stats?range=90d", nil, cookie)
+	s90d := decodeMap(t, rStats90d)
+	if int(s90d["total_requests"].(float64)) != 3 || len(s90d["hourly"].([]any)) != 90 {
+		t.Fatalf("90d stats mismatch: %v", s90d)
 	}
 
 	if rMissing := h.do(http.MethodGet, "/admin/api/stats?account_id=nope", nil, cookie); rMissing.Code != http.StatusNotFound {

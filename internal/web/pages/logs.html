@@ -61,12 +61,16 @@
                 </tr>
               </thead>
               <tbody>
-                <template x-for="l in logs" :key="l.id">
-                  <tr>
+                <template x-for="(l, idx) in logs" :key="l.id">
+                  <tr class="log-row" :class="{'is-selected':logDetail.open && logDetail.entry && logDetail.entry.id===l.id}"
+                      tabindex="0" title="点击查看详情"
+                      @click="openLogDetail(l, logs, idx)"
+                      @keydown.enter="openLogDetail(l, logs, idx)"
+                      @keydown.space.prevent="openLogDetail(l, logs, idx)">
                     <td class="muted-xs" x-text="ts(l.created_at,true)"></td>
                     <td>
                       <button type="button" class="model-copy-btn" x-show="l.model"
-                              @click="copy(String(l.model||'').toLowerCase(), '已复制模型 ID：'+String(l.model||'').toLowerCase())"
+                              @click.stop="copy(String(l.model||'').toLowerCase(), '已复制模型 ID：'+String(l.model||'').toLowerCase())"
                               title="点击复制模型 ID">
                         <span x-text="String(l.model||'').toLowerCase()"></span>
                       </button>
@@ -83,10 +87,15 @@
                     <td style="text-align:right" class="muted-xs" x-text="l.credits ? fmtCredits(l.credits) : '—'"></td>
                     <td style="text-align:right" class="muted-xs" x-text="l.duration_ms!=null && l.duration_ms>0 ? l.duration_ms+'ms' : '—'"></td>
                     <td>
-                      <span class="badge" :class="(l.status_code>=400 || l.error_msg) ? 'badge-err' : 'badge-ok'"
+                      <span class="badge" :class="logIsError(l) ? 'badge-err' : 'badge-ok'"
                             x-text="l.status_code || '—'"></span>
                     </td>
-                    <td class="muted-xs wrap" style="max-width:260px" :title="l.error_msg" x-text="l.error_msg"></td>
+                    <td>
+                      <div class="log-err-wrap">
+                        <span class="log-err-preview muted-xs" x-text="logOneLine(l.error_msg)"></span>
+                        <span class="ic ic-sm log-row-arrow" x-html="ic('chevronR')" aria-hidden="true"></span>
+                      </div>
+                    </td>
                   </tr>
                 </template>
               </tbody>

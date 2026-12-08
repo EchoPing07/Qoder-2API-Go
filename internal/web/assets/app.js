@@ -31,7 +31,9 @@ const ICONS = {
   logs:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
   chevronL:'<path d="m15 18-6-6 6-6"/>',
   chevronR:'<path d="m9 18 6-6-6-6"/>',
-  arrowR:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>'
+  arrowR:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1 1 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  close:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
 };
 
 /* ═══ 页面 key 推导：'/admin' | '/admin/models' | '/admin/stats' | '/admin/token' ═══ */
@@ -47,6 +49,31 @@ function pageKey(p){
 const PAGES = {};
 function PAGE(id, def){ PAGES[id] = def; }
 
+/* ═══ 版本号解析与比较（SemVer，允许 v 前缀）═══
+ * 非 SemVer 形状（dev、分支名等本地/CI 构建）返回 null，调用方据此跳过更新检查。
+ */
+function parseVer(v){
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v||'').trim());
+  return m ? { n:[+m[1], +m[2], +m[3]], pre:m[4]||'' } : null;
+}
+/* a > b 返回 1，a < b 返回 -1，相等返回 0。预发布版低于同号正式版，预发布标识按 SemVer 规则逐段比较。 */
+function cmpVer(a, b){
+  for(let i=0; i<3; i++) if(a.n[i] !== b.n[i]) return a.n[i] > b.n[i] ? 1 : -1;
+  if(a.pre === b.pre) return 0;
+  if(!a.pre) return 1;
+  if(!b.pre) return -1;
+  const pa = a.pre.split('.'), pb = b.pre.split('.');
+  for(let i=0; i<Math.max(pa.length, pb.length); i++){
+    if(pa[i] === undefined) return -1;
+    if(pb[i] === undefined) return 1;
+    const na = /^\d+$/.test(pa[i]), nb = /^\d+$/.test(pb[i]);
+    if(na && nb){ if(+pa[i] !== +pb[i]) return +pa[i] > +pb[i] ? 1 : -1; }
+    else if(na !== nb) return na ? -1 : 1;
+    else if(pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
 /* ═══ 共享层：状态 / 主题 / 图标 / 请求工具 / 登录 ═══ */
 function appShell(){
   return {
@@ -57,8 +84,8 @@ function appShell(){
 
     /* 主页统计状态 */
     stats:{}, statsAccounts:[], statsAccountId:'all',
-    statsRange: localStorage.getItem('qoder2api:statsRange') || 'all',
-    _statsSeq:0, _chartGeom:null,
+    statsRange: (()=>{ const v = localStorage.getItem('qoder2api:statsRange'); return ['all','24h','7d','30d','90d'].includes(v) ? v : 'all'; })(),
+    statsLoading:false, _statsSeq:0, _chartGeom:null,
 
     /* 模型目录状态（主页快捷卡片 + 模型页共用） */
     catalog:{
@@ -107,6 +134,8 @@ function appShell(){
     pwForm:{current_password:'',new_password:''}, configHint:'',
 
     confirmBox:{open:false,title:'',message:'',detail:'',okText:'确定',danger:true,onOk:null},
+    logDetail:{open:false,entry:null,list:[],idx:-1,pretty:true},
+    update:{latest:'', url:''},   // 仓库有更新版本时非空（见 checkUpdate），驱动侧栏「有更新」标签
 
     /* ── 主题 ── */
     get themeLabel(){ return this.theme==='light'?'浅色':this.theme==='dark'?'深色':'系统'; },
@@ -155,7 +184,41 @@ function appShell(){
     },
 
     /* ── 登录后进场 ── */
-    afterLogin(){ this.enter(this.view); },
+    afterLogin(){ this.enter(this.view); this.checkUpdate(); },
+
+    /* ── 版本更新检查 ──
+     * 由浏览器直接请求 GitHub Releases API（支持 CORS），不经服务端：服务端可能处于无公网的环境，
+     * 而打开后台的人通常能访问 GitHub。结果在 localStorage 缓存 6 小时（失败也缓存，避免被限流后
+     * 每次刷新都重试）。当前版本非 SemVer（dev 等）时不检查；任何异常均静默忽略。
+     */
+    async checkUpdate(){
+      try{
+        if(typeof document.querySelector !== 'function') return;
+        const meta = n => { const el = document.querySelector('meta[name="'+n+'"]'); return el ? el.content : ''; };
+        const cur = parseVer(meta('app-version'));
+        const repo = meta('app-repo');
+        if(!cur || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repo)) return;
+        const KEY = 'qoder2api:latestRelease', TTL = 6*3600*1000;
+        let rel = null;
+        try{ rel = JSON.parse(localStorage.getItem(KEY) || 'null'); }catch(e){}
+        if(!rel || rel.repo !== repo || !(Date.now() - rel.at < TTL) || rel.at > Date.now()){
+          rel = { repo, tag:'', url:'', at:Date.now() };
+          const r = await fetch(repo.replace('https://github.com/', 'https://api.github.com/repos/') + '/releases/latest',
+                                { headers:{ Accept:'application/vnd.github+json' }, credentials:'omit' });
+          if(r.ok){
+            const j = await r.json();
+            rel.tag = String(j.tag_name || '');
+            rel.url = String(j.html_url || '');
+          }
+          try{ localStorage.setItem(KEY, JSON.stringify(rel)); }catch(e){}
+        }
+        const latest = parseVer(rel.tag);
+        if(latest && cmpVer(latest, cur) > 0){
+          const url = rel.url.startsWith(repo + '/') ? rel.url : repo + '/releases/latest';
+          this.update = { latest: rel.tag, url };
+        }
+      }catch(e){ /* 离线 / 被限流 / 响应异常：不提示 */ }
+    },
 
     /* ═══ 软导航：切 view + 换 URL，不重载文档 ═══ */
     enter(k){
@@ -185,6 +248,7 @@ function appShell(){
       const k = (e.state && e.state.view) || pageKey(location.pathname);
       if(!PAGES[k] || k === this.view) return;
       this.mobileNav = false;
+      this.logDetail.open = false;
       this.view = k;
       this.applyTitle(k);
       this.enter(k);
@@ -194,6 +258,7 @@ function appShell(){
     navigate(k){
       if(!PAGES[k] || k === this.view) return;
       this.mobileNav = false;
+      this.logDetail.open = false;
       history.replaceState(Object.assign({}, history.state, {scroll: window.scrollY}), '');
       this.view = k;
       history.pushState({view:k}, '', k === 'home' ? '/admin' : '/admin/' + k);
@@ -218,7 +283,7 @@ function appShell(){
       if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
       return data;
     },
-    resetSession(){ this.entered = {}; },
+    resetSession(){ this.entered = {}; this.logDetail.open = false; },
     toast(msg, type=''){
       const id = ++this._toastSeq;
       this.toasts.push({id,msg,type});
@@ -236,6 +301,74 @@ function appShell(){
         detail:o.detail||'', okText:o.okText||'确定', danger:o.danger!==false,
         onOk:()=>{ this.confirmBox.open=false; fn(); },
       };
+    },
+    /* ── 日志详情弹窗（主页「近期错误」与日志页共用） ── */
+    logOneLine(s){
+      return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    },
+    logIsError(l){
+      return !!(l && ((l.status_code || 0) >= 400 || l.error_msg));
+    },
+    logDurationText(ms){
+      if(ms == null || ms <= 0) return '—';
+      if(ms >= 1000) return (ms / 1000).toFixed(2) + ' s';
+      return ms + ' ms';
+    },
+    parseLogErrorJSON(msg){
+      const s = String(msg == null ? '' : msg).trim();
+      if(!s) return null;
+      if(s[0]==='{' || s[0]==='['){
+        try{
+          const parsed = JSON.parse(s);
+          if(parsed && typeof parsed === 'object') return JSON.stringify(parsed, null, 2);
+        }catch(e){}
+      }
+      for(const ch of ['{','[']){
+        const idx = s.indexOf(ch);
+        if(idx > 0){
+          try{
+            const parsed = JSON.parse(s.slice(idx));
+            if(parsed && typeof parsed === 'object'){
+              return s.slice(0, idx).trimEnd() + '\n' + JSON.stringify(parsed, null, 2);
+            }
+          }catch(e){}
+        }
+      }
+      return null;
+    },
+    get logErrorHasJSON(){
+      return !!(this.logDetail.entry && this.parseLogErrorJSON(this.logDetail.entry.error_msg));
+    },
+    get logErrorDisplay(){
+      const msg = (this.logDetail.entry && this.logDetail.entry.error_msg) || '';
+      if(!msg) return '';
+      if(this.logDetail.pretty){
+        const formatted = this.parseLogErrorJSON(msg);
+        if(formatted) return formatted;
+      }
+      return msg;
+    },
+    openLogDetail(entry, list, idx){
+      if(!entry) return;
+      const arr = Array.isArray(list) && list.length ? list : [entry];
+      let i = typeof idx === 'number' && idx >= 0 && idx < arr.length ? idx : arr.indexOf(entry);
+      if(i < 0) i = 0;
+      this.logDetail = {open:true, entry:arr[i]||entry, list:arr, idx:i, pretty:true};
+    },
+    stepLogDetail(delta){
+      const d = this.logDetail;
+      if(!d.open || !Array.isArray(d.list) || d.list.length <= 1) return;
+      const next = d.idx + delta;
+      if(next < 0 || next >= d.list.length) return;
+      d.idx = next;
+      d.entry = d.list[next];
+    },
+    closeLogDetail(){
+      this.logDetail.open = false;
+    },
+    copyLogJSON(){
+      if(!this.logDetail.entry) return;
+      this.copy(JSON.stringify(this.logDetail.entry, null, 2));
     },
     copy(text, msg){
       const okMsg = msg || '已复制到剪贴板';

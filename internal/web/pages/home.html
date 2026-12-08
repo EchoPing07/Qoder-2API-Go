@@ -11,7 +11,7 @@
                         x-text="opt.label"></button>
               </template>
             </div>
-            <select class="input select select-offset stats-account-select"
+            <select class="select select-sm select-offset stats-account-select"
                     aria-label="统计账号"
                     :value="statsAccountId"
                     @change="selectStatsAccount($event.target.value)">
@@ -20,43 +20,38 @@
                 <option :value="acc.id" x-text="(acc.note || acc.pat_masked || '未命名账号') + ' (' + regionBadge(acc.region) + ')'"></option>
               </template>
             </select>
-            <button class="btn btn-secondary btn-sm" @click="loadStats()" :disabled="loading">
-              <span class="ic" x-html="ic('refresh')"></span>刷新
+            <button class="btn btn-secondary btn-sm" @click="loadStats()" :disabled="loading || statsLoading">
+              <span class="ic" x-html="ic('refresh')"></span>刷新统计
             </button>
           </div>
         </header>
 
-        <div class="grid metrics-5">
+        <div class="grid metrics-4">
           <article class="metric">
-            <header class="metric-head"><span class="metric-label" x-text="statsRange==='all'?'总请求':'请求数'"></span><span class="ic" x-html="ic('activity')"></span></header>
+            <header class="metric-head"><span class="metric-label" x-text="reqMetricLabel"></span><span class="ic" x-html="ic('activity')"></span></header>
             <div class="metric-value" x-text="fmt(stats.total_requests)"></div>
-            <p class="metric-detail" x-text="statsAccountLabel() + ' · 成功率 ' + pctStr(stats.success_rate)"></p>
+            <p class="metric-detail" x-text="reqDetail"></p>
+          </article>
+          <article class="metric">
+            <header class="metric-head"><span class="metric-label">Tokens 用量</span><span class="ic" x-html="ic('type')"></span></header>
+            <div class="metric-value" x-text="fmt(totalTokens)"></div>
+            <p class="metric-detail" :title="tokTitle" x-text="tokDetail"></p>
+          </article>
+          <article class="metric">
+            <header class="metric-head"><span class="metric-label">错误数</span><span class="ic" x-html="ic('alert')"></span></header>
+            <div class="metric-value" x-text="fmt(stats.failed_requests)"></div>
+            <p class="metric-detail" x-text="stats.total_requests > 0 ? '成功率 ' + pctStr(stats.success_rate) : '—'"></p>
           </article>
           <article class="metric">
             <header class="metric-head">
-              <span class="metric-label">Token 总数</span>
-              <span class="row" style="gap:6px">
+              <span class="metric-label">Credits 消耗</span>
+              <span class="row" style="gap:6px;flex-wrap:nowrap">
                 <span class="badge badge-err" x-show="accountExceeded">额度已超</span>
-                <span class="ic" x-html="ic('type')"></span>
+                <span class="ic" x-html="ic('dollar')"></span>
               </span>
             </header>
-            <div class="metric-value" x-text="fmt(totalTokens)"></div>
-            <p class="metric-detail" :title="creditsTitle" x-text="creditsHeadline"></p>
-          </article>
-          <article class="metric">
-            <header class="metric-head"><span class="metric-label">实际消耗 Credits</span><span class="ic" x-html="ic('dollar')"></span></header>
             <div class="metric-value" x-text="fmtCredits(shownCredits)"></div>
-            <p class="metric-detail" :title="creditsTitle" x-text="creditsDetail"></p>
-          </article>
-          <article class="metric">
-            <header class="metric-head"><span class="metric-label">总输入</span><span class="ic" x-html="ic('download')"></span></header>
-            <div class="metric-value" x-text="fmt(stats.prompt_tokens)"></div>
-            <p class="metric-detail" x-text="'缓存命中 ' + fmt(stats.cached_tokens)"></p>
-          </article>
-          <article class="metric">
-            <header class="metric-head"><span class="metric-label">总输出</span><span class="ic" x-html="ic('upload')"></span></header>
-            <div class="metric-value" x-text="fmt(stats.completion_tokens)"></div>
-            <p class="metric-detail" x-text="'平均 ' + fmt(avgOut) + ' / 次'"></p>
+            <p class="metric-detail" :title="creditsTitle" x-text="creditsHeadline"></p>
           </article>
         </div>
 
@@ -67,6 +62,7 @@
             <span class="muted-xs" x-text="statsAccountLabel() + ' · 官方账号级额度'"></span>
             <div class="spacer"></div>
             <span class="muted-xs" x-text="quotaSummary"></span>
+            <button type="button" class="btn btn-ghost btn-sm" @click="selectStatsAccount('all')">返回全部账号</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -75,11 +71,11 @@
                 <template x-for="p in quotaPoolsList" :key="p.name">
                   <tr>
                     <td x-text="p.name"></td>
-                    <td style="text-align:right" x-text="fmtCredits(p.used) + ' / ' + fmtCredits(p.total)"></td>
-                    <td style="text-align:right" x-text="fmtCredits(p.remaining)"></td>
+                    <td style="text-align:right" class="mono" x-text="fmtCredits(p.used) + ' / ' + fmtCredits(p.total)"></td>
+                    <td style="text-align:right" class="mono" x-text="fmtCredits(p.remaining)"></td>
                     <td>
                       <div class="row" style="gap:10px;flex-wrap:nowrap">
-                        <div class="bar" style="width:72px"><div :style="'width:'+(p.ratio*100)+'%'"></div></div>
+                        <div class="bar" style="width:84px"><div :class="quotaBarClass(p.ratio)" :style="'width:'+(p.ratio*100)+'%'"></div></div>
                         <span class="muted-xs" style="min-width:44px;text-align:right" x-text="Math.round(p.ratio*100)+'%'"></span>
                       </div>
                     </td>
@@ -91,109 +87,132 @@
           </div>
         </div>
 
-        <!-- 趋势图表 + 快捷模型列表并排 -->
+        <!-- 用量趋势（双轴：Tokens 柱 + 请求平滑曲线）+ 模型请求数排行 -->
         <div class="grid charts">
           <div class="card">
             <div class="card-head">
-              <h3 x-text="statsAccountLabel() + ' · ' + hourlyChartTitle"></h3>
+              <h3 x-text="hourlyChartTitle"></h3>
+              <span class="badge badge-muted" x-show="!isAllAccounts" x-text="statsAccountLabel()"></span>
               <div class="spacer"></div>
               <div class="legend">
-                <span class="lg lg-bar"><i style="background:var(--chart-bar-hl)"></i>成功</span>
-                <span class="lg"><i style="background:var(--err-fg)"></i>失败</span>
-                <span class="muted-xs" x-text="hourlyPeak"></span>
+                <span class="lg lg-bar"><i></i>Tokens 用量</span>
+                <span class="lg lg-line"><i></i>请求数</span>
               </div>
             </div>
             <div id="chartHourly" class="chart-box"></div>
           </div>
 
-          <!-- 快捷模型列表卡片：按国区/国际区分组展示小写 ID + 倍率微标，点击复制 -->
           <div class="card">
             <div class="card-head">
-              <h3>快捷模型</h3>
-              <span class="muted-xs">点击复制 ID</span>
+              <h3>模型请求数</h3>
               <div class="spacer"></div>
-              <button type="button" class="btn btn-secondary btn-xs" @click="refreshModels()" :disabled="catalog.refreshing || catalog.loading">
-                <span class="spin" x-show="catalog.refreshing" style="width:11px;height:11px"></span>
-                <span class="ic" x-show="!catalog.refreshing" x-html="ic('refresh')"></span>刷新
-              </button>
-              <a class="btn btn-ghost btn-xs" href="/admin/models" @click.prevent="navigate('models')">
-                查看全部模型 <span class="ic ic-sm" x-html="ic('arrowR')"></span>
-              </a>
+              <span class="muted-xs" x-text="(stats.by_model||[]).length + ' 个模型 · 按请求数排序'"></span>
             </div>
-
-            <div class="model-groups" x-show="!catalog.loading && quickModelCount > 0">
-              <template x-for="grp in quickModelGroups" :key="grp.key">
-                <div x-show="grp.models.length">
-                  <div class="model-group-head">
-                    <span class="badge" :class="grp.key==='global'?'badge-info':'badge-muted'" x-text="grp.key==='global'?'国际区 GL':'国区 CN'"></span>
-                    <span x-text="grp.models.length + ' 个模型'"></span>
-                  </div>
-                  <div class="model-chips">
-                    <template x-for="m in grp.models" :key="grp.key+'-'+canonicalModelID(m)">
-                      <button type="button" class="model-chip"
-                              @click="copy(canonicalModelID(m), '已复制模型 ID：' + canonicalModelID(m))"
-                              :title="'点击复制：' + canonicalModelID(m) + (m.display_name ? '（' + m.display_name + '）' : '')">
-                        <span class="model-chip-name mono" x-text="canonicalModelID(m)"></span>
-                        <span :class="(m.is_free || (m.has_price && Number(m.price_factor)===0)) ? 'model-chip-free' : 'model-chip-rate'"
-                              x-text="modelPriceText(m, false)"></span>
-                      </button>
-                    </template>
-                  </div>
+            <div class="model-rows" x-show="(stats.by_model||[]).length">
+              <template x-for="m in (stats.by_model||[])" :key="m.model">
+                <div class="model-row">
+                  <button type="button" class="model-name"
+                          @click="copy(String(m.model||'').toLowerCase(), '已复制模型 ID：'+String(m.model||'').toLowerCase())"
+                          :title="modelStatTitle(m)"
+                          x-text="String(m.model||'未知').toLowerCase()"></button>
+                  <div class="model-track"><div class="model-fill" :style="'width:'+Math.max(2,(m.total_requests||0)/maxModelReq*100)+'%'"></div></div>
+                  <span class="model-count" x-text="fmt(m.total_requests)"></span>
                 </div>
               </template>
             </div>
-
-            <div class="empty" x-show="!catalog.loading && quickModelCount === 0">
-              <span class="ic ic-lg" x-html="ic('box')"></span>
-              <span>暂无可用模型，请先在「账号」页添加并启用账号</span>
-            </div>
-            <div class="empty" x-show="catalog.loading"><span class="spin" style="width:18px;height:18px"></span>加载中…</div>
+            <div class="empty" x-show="!(stats.by_model||[]).length"><span class="ic ic-lg" x-html="ic('box')"></span>暂无调用数据</div>
           </div>
         </div>
 
-        <!-- 按模型统计 -->
+        <!-- 快捷模型列表卡片：全宽按国区/国际区分组展示，点击复制 ID -->
         <div class="card">
           <div class="card-head">
-            <h3 x-text="statsAccountLabel() + ' · 按模型统计'"></h3>
-            <span class="muted-xs">含 gl/ 前缀区分国际区；消耗为本服务实际扣费（仅计费帧）</span>
+            <h3>快捷模型</h3>
+            <div class="spacer"></div>
+            <span class="muted-xs" x-show="quickModelCount > 0" x-text="quickModelCount + ' 个模型 · 点击复制 ID'"></span>
+            <button type="button" class="btn btn-secondary btn-sm" @click="refreshModels()" :disabled="catalog.refreshing || catalog.loading">
+              <span class="spin" x-show="catalog.refreshing"></span>
+              <span class="ic" x-show="!catalog.refreshing" x-html="ic('refresh')"></span>刷新
+            </button>
+            <a class="btn btn-ghost btn-sm" href="/admin/models" @click.prevent="navigate('models')">
+              查看全部模型 <span class="ic ic-sm" x-html="ic('arrowR')"></span>
+            </a>
           </div>
-          <div class="table-wrap" x-show="(stats.by_model||[]).length">
+
+          <div class="model-groups" x-show="!catalog.loading && quickModelCount > 0">
+            <template x-for="grp in quickModelGroups" :key="grp.key">
+              <div x-show="grp.models.length">
+                <div class="model-group-head">
+                  <span class="badge" :class="grp.key==='global'?'badge-info':'badge-muted'" x-text="grp.key==='global'?'国际区 GL':'国区 CN'"></span>
+                  <span x-text="grp.models.length + ' 个模型'"></span>
+                </div>
+                <div class="model-chips">
+                  <template x-for="m in grp.models" :key="grp.key+'-'+canonicalModelID(m)">
+                    <button type="button" class="model-chip"
+                            @click="copy(canonicalModelID(m), '已复制模型 ID：' + canonicalModelID(m))"
+                            :title="'点击复制：' + canonicalModelID(m) + (m.display_name ? '（' + m.display_name + '）' : '')"
+                            :aria-label="'复制模型 ID ' + canonicalModelID(m)">
+                      <span class="model-chip-name mono" x-text="canonicalModelID(m)"></span>
+                      <span :class="(m.is_free || (m.has_price && Number(m.price_factor)===0)) ? 'model-chip-free' : 'model-chip-rate'"
+                            x-text="modelPriceText(m, false)"></span>
+                    </button>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <div class="empty" x-show="!catalog.loading && quickModelCount === 0">
+            <span class="ic ic-lg" x-html="ic('box')"></span>
+            <span>暂无可用模型，请先在「账号」页添加并启用账号</span>
+          </div>
+          <div class="empty" x-show="catalog.loading"><span class="spin" style="width:18px;height:18px"></span>加载中…</div>
+        </div>
+
+        <!-- 近期错误（点击行打开日志详情弹窗） -->
+        <div class="card">
+          <div class="card-head">
+            <h3>近期错误</h3>
+            <div class="spacer"></div>
+            <span class="muted-xs" x-text="statsRangeLabel"></span>
+          </div>
+          <div class="table-wrap" x-show="(stats.recent_errors||[]).length">
             <table>
-              <thead><tr><th>模型</th><th style="text-align:right">请求</th><th style="text-align:right">成功</th><th style="text-align:right">失败</th><th style="width:200px">成功率</th><th style="text-align:right">消耗</th><th style="text-align:right">平均</th></tr></thead>
+              <thead><tr><th>时间</th><th>模型</th><th>区域</th><th>账号</th><th>状态码</th><th>错误信息</th></tr></thead>
               <tbody>
-                <template x-for="m in (stats.by_model||[])" :key="m.model">
-                  <tr>
+                <template x-for="(l, idx) in (stats.recent_errors||[])" :key="l.id">
+                  <tr class="log-row" :class="{'is-selected':logDetail.open && logDetail.entry && logDetail.entry.id===l.id}"
+                      tabindex="0" title="点击查看详情"
+                      @click="openLogDetail(l, stats.recent_errors||[], idx)"
+                      @keydown.enter="openLogDetail(l, stats.recent_errors||[], idx)"
+                      @keydown.space.prevent="openLogDetail(l, stats.recent_errors||[], idx)">
+                    <td class="muted-xs" x-text="ts(l.created_at)"></td>
+                    <td class="mono" x-text="l.model ? String(l.model).toLowerCase() : '—'"></td>
+                    <td><span class="badge" :class="l.region==='global'?'badge-info':'badge-muted'" x-text="l.region ? regionBadge(l.region) : '—'"></span></td>
+                    <td class="muted-xs" x-text="l.account_note || (l.account_id ? l.account_id.slice(0,8) : '—')"></td>
+                    <td><span class="badge badge-err" x-text="l.status_code || '—'"></span></td>
                     <td>
-                      <button type="button" class="model-copy-btn" @click="copy(String(m.model||'').toLowerCase(), '已复制模型 ID：'+String(m.model||'').toLowerCase())" title="点击复制模型 ID">
-                        <span x-text="String(m.model||'').toLowerCase()"></span>
-                      </button>
-                    </td>
-                    <td style="text-align:right" x-text="fmt(m.total_requests)"></td>
-                    <td style="text-align:right" x-text="fmt(m.success_requests)"></td>
-                    <td style="text-align:right" x-text="fmt(m.failed_requests)"></td>
-                    <td>
-                      <div class="row" style="gap:10px;flex-wrap:nowrap">
-                        <div class="bar" style="width:72px"><div :class="rateClass(m.success_rate)" :style="'width:'+(m.success_rate*100)+'%'"></div></div>
-                        <span class="muted-xs" style="min-width:44px;text-align:right" x-text="pctStr(m.success_rate)"></span>
+                      <div class="log-err-wrap">
+                        <span class="log-err-preview log-err-preview-wide muted-xs" x-text="logOneLine(l.error_msg)||'—'"></span>
+                        <span class="ic ic-sm log-row-arrow" x-html="ic('chevronR')" aria-hidden="true"></span>
                       </div>
                     </td>
-                    <td style="text-align:right" x-text="fmtCredits(m.credits)"></td>
-                    <td style="text-align:right" class="muted-xs" x-text="m.billed_requests > 0 ? fmtCredits(m.avg_credits) : '—'"></td>
                   </tr>
                 </template>
               </tbody>
             </table>
           </div>
-          <div class="empty" x-show="!(stats.by_model||[]).length">
-            <span class="ic ic-lg" x-html="ic('activity')"></span>暂无模型统计数据，请求处理完成后会自动记录
+          <div class="empty" x-show="!(stats.recent_errors||[]).length">
+            <span class="ic ic-lg" x-html="ic('shield')"></span>运行正常，暂无错误
           </div>
         </div>
 
-        <!-- 按账号统计（全部账号视图时展示） -->
+        <!-- 按账号统计（全部账号视图时展示，点击账号可快速切换筛选） -->
         <div class="card" x-show="isAllAccounts && (stats.by_account||[]).length">
           <div class="card-head">
             <h3>按账号统计</h3>
-            <span class="muted-xs" x-text="statsRangeLabel + ' · 各账号请求与消耗分布'"></span>
+            <div class="spacer"></div>
+            <span class="muted-xs" x-text="statsRangeLabel + ' · 点击账号筛选明细'"></span>
           </div>
           <div class="table-wrap">
             <table>
@@ -201,7 +220,11 @@
               <tbody>
                 <template x-for="a in (stats.by_account||[])" :key="a.account_id">
                   <tr>
-                    <td x-text="a.note || (a.account_id ? a.account_id.slice(0,8) : '—')"></td>
+                    <td>
+                      <button type="button" class="acct-link" @click="selectStatsAccount(a.account_id)" title="点击查看该账号统计与额度明细">
+                        <span x-text="a.note || (a.account_id ? a.account_id.slice(0,8) : '—')"></span>
+                      </button>
+                    </td>
                     <td><span class="badge" :class="a.region==='global'?'badge-info':'badge-muted'" x-text="regionBadge(a.region)"></span></td>
                     <td style="text-align:right" x-text="fmt(a.total_requests)"></td>
                     <td style="text-align:right" x-text="fmt(a.success_requests)"></td>

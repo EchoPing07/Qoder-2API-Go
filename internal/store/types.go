@@ -179,6 +179,7 @@ type HourStatRow struct {
 	SuccessRequests int64   `json:"success_requests"`
 	FailedRequests  int64   `json:"failed_requests"`
 	BilledRequests  int64   `json:"billed_requests"`
+	TotalTokens     int64   `json:"total_tokens"`
 	Credits         float64 `json:"credits"`
 }
 

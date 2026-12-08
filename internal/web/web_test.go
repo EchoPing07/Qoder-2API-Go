@@ -64,9 +64,25 @@ func TestBrandLinksToRepo(t *testing.T) {
 func TestVersionInjected(t *testing.T) {
 	h, _ := newTestRouter(t)
 	want := `<p class="login-ver"><span>` + testVersion + `</span></p>`
+	side := `<span class="side-ver" title="当前版本">` + testVersion + `</span>`
+	metaVer := `<meta name="app-version" content="` + testVersion + `">`
+	metaRepo := `<meta name="app-repo" content="` + RepoURL + `">`
 	for _, p := range h.Pages() {
-		if !strings.Contains(string(p.HTML), want) {
+		html := string(p.HTML)
+		if !strings.Contains(html, metaVer) {
+			t.Errorf("%s: 缺少供更新检查读取的版本 meta %q", p.Key, metaVer)
+		}
+		if !strings.Contains(html, metaRepo) {
+			t.Errorf("%s: 缺少供更新检查读取的仓库 meta %q", p.Key, metaRepo)
+		}
+		if !strings.Contains(html, want) {
 			t.Errorf("%s: 缺少注入的版本号标记 %q", p.Key, want)
+		}
+		if !strings.Contains(html, side) {
+			t.Errorf("%s: 侧栏缺少注入的版本号标记 %q", p.Key, side)
+		}
+		if !strings.Contains(html, `class="side-update"`) {
+			t.Errorf("%s: 侧栏缺少更新提示标记 side-update", p.Key)
 		}
 	}
 }
@@ -499,17 +515,39 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 	homeHTML := readEmbedded(t, pageFS, "pages/home.html")
 	for _, want := range []string{
 		`<h1>主页</h1>`,
+		`class="grid metrics-4"`,
+		`<h3>模型请求数</h3>`,
+		`class="model-rows"`,
 		`<h3>快捷模型</h3>`,
 		`refreshModels()`,
 		`href="/admin/models"`,
 		`navigate('models')`,
 		`canonicalModelID(m)`,
 		`modelPriceText(m, false)`,
+		`<h3>近期错误</h3>`,
+		`openLogDetail(`,
+		`log-err-preview`,
 		`<h3>按账号统计</h3>`,
 		`setStatsRange(opt.key)`,
 	} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("主页缺少 %s", want)
+		}
+	}
+
+	shellHTML := readEmbedded(t, pageFS, "shell.html")
+	for _, want := range []string{
+		`@keydown.escape.window="if(logDetail.open) closeLogDetail()"`,
+		`x-if="logDetail.open && logDetail.entry"`,
+		`class="modal log-modal"`,
+		`stepLogDetail(-1)`,
+		`stepLogDetail(1)`,
+		`logErrorDisplay`,
+		`copyLogJSON()`,
+		`closeLogDetail()`,
+	} {
+		if !strings.Contains(shellHTML, want) {
+			t.Errorf("shell.html 缺少 %s", want)
 		}
 	}
 
@@ -589,6 +627,8 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 		`logFilter.key_id`,
 		`logFilter.status`,
 		`<option value="503">503</option>`,
+		`openLogDetail(`,
+		`log-err-preview`,
 	} {
 		if !strings.Contains(logsHTML, want) {
 			t.Errorf("日志页缺少 %s", want)
@@ -843,9 +883,117 @@ if (putURL !== '/admin/api/config' || putMethod !== 'PUT') fail('saveConfig 应�
 if ('host' in putBody) fail('env_managed 的 host 不应被下发');
 if (putBody.reasoning_mismatch_mode !== 'snap_down' || putBody.reasoning_none_fallback !== false) fail('思考等级配置未下发');
 
+// 7) 日志详情弹窗状态、JSON 格式化与切页关闭
+const jsonErr = 'upstream 429: {"code":429,"message":"rate limit"}';
+const sampleLogs = [
+  { id: 101, model: 'qwen4-max', status_code: 429, error_msg: jsonErr, total_tokens: 0, created_at: 1700000000 },
+  { id: 102, model: 'gl/claude-sonnet', status_code: 200, error_msg: '', total_tokens: 1200, created_at: 1700000010 }
+];
+inst.openLogDetail(sampleLogs[0], sampleLogs, 0);
+if (!inst.logDetail.open || inst.logDetail.idx !== 0 || inst.logDetail.entry.id !== 101) {
+  fail('openLogDetail 未正确打开目标日志');
+}
+if (!inst.logErrorHasJSON) fail('含 JSON 的错误应识别 logErrorHasJSON=true');
+if (inst.logErrorDisplay.indexOf('\n  "code": 429') < 0) fail('默认 pretty=true 时应展示格式化 JSON');
+inst.logDetail.pretty = false;
+if (inst.logErrorDisplay !== jsonErr) fail('pretty=false 时应展示原始错误文本');
+inst.stepLogDetail(-1);
+if (inst.logDetail.idx !== 0) fail('首条再往前切换应停在 0');
+inst.stepLogDetail(1);
+if (inst.logDetail.idx !== 1 || inst.logDetail.entry.id !== 102) fail('stepLogDetail(1) 应切到下一条');
+inst.stepLogDetail(1);
+if (inst.logDetail.idx !== 1) fail('末条再往后切换应停在末条');
+inst.view = 'home';
+inst.navigate('logs');
+if (inst.logDetail.open) fail('切页时应关闭日志详情弹窗');
+inst.openLogDetail(sampleLogs[0], sampleLogs, 0);
+inst.closeLogDetail();
+if (inst.logDetail.open) fail('closeLogDetail 应关闭弹窗');
+
 global.fetch = savedFetch;
 console.log('OK ' + JSON.stringify(loads));
 })().catch(function (e) { console.error('FAIL: harness 异常: ' + ((e && e.stack) || e)); process.exit(1); });
+`
+
+const updateHarnessJS = `
+(async function () {
+const fs = require('fs');
+const src = process.argv.slice(2).map(function (f) { return fs.readFileSync(f, 'utf8'); }).join('\n');
+let store = {};
+global.localStorage = {
+  getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+  setItem: function (k, v) { store[k] = String(v); },
+};
+let metas = { 'app-version': 'v0.4.2', 'app-repo': 'https://github.com/EchoPing07/Qoder-2API-Go' };
+global.document = {
+  documentElement: { classList: { toggle: function () {} } },
+  body: { dataset: { page: 'home' } },
+  querySelector: function (sel) {
+    const m = /^meta\[name="([^"]+)"\]$/.exec(sel);
+    return m && metas[m[1]] !== undefined ? { content: metas[m[1]] } : null;
+  },
+  querySelectorAll: function () { return []; },
+  title: 'Qoder 2API Go · 主页',
+};
+global.matchMedia = function () { return { matches: false, addEventListener: function () {} }; };
+global.window = { addEventListener: function () {}, scrollTo: function () {} };
+global.history = { state: null, replaceState: function () {}, pushState: function () {} };
+global.location = { pathname: '/admin', origin: 'http://127.0.0.1:10081' };
+let calls = [], reply = { ok: true, json: { tag_name: 'v0.5.0', html_url: 'https://github.com/EchoPing07/Qoder-2API-Go/releases/tag/v0.5.0' } };
+global.fetch = async function (url) {
+  calls.push(url);
+  return { ok: reply.ok, json: async function () { return reply.json; } };
+};
+const api = eval(src + '\n;({ parseVer: parseVer, cmpVer: cmpVer, app: app });');
+function fail(msg) { console.error('FAIL: ' + msg); process.exit(1); }
+
+if (api.cmpVer(api.parseVer('v0.5.0'), api.parseVer('v0.4.9')) !== 1) fail('0.5.0 > 0.4.9');
+if (api.cmpVer(api.parseVer('v1.0.0'), api.parseVer('v1.0.0-rc.1')) !== 1) fail('正式版应高于预发布版');
+if (api.parseVer('dev') !== null) fail('dev 应返回 null');
+
+// 1) 发现新版本
+let inst = api.app();
+await inst.checkUpdate();
+if (calls.length !== 1 || inst.update.latest !== 'v0.5.0' || inst.update.url !== reply.json.html_url) {
+  fail('首次检查更新异常: ' + JSON.stringify({ calls, update: inst.update }));
+}
+
+// 2) 命中 6h 缓存不再发请求
+inst = api.app();
+await inst.checkUpdate();
+if (calls.length !== 1 || inst.update.latest !== 'v0.5.0') fail('命中缓存时不应重发请求且仍提示更新');
+
+// 3) 已是最新：不提示
+metas['app-version'] = 'v0.5.0';
+inst = api.app();
+await inst.checkUpdate();
+if (inst.update.latest) fail('已是最新版本不应提示');
+
+// 4) dev 构建：不发请求
+store = {}; calls = [];
+metas['app-version'] = 'dev';
+inst = api.app();
+await inst.checkUpdate();
+if (calls.length || inst.update.latest) fail('dev 构建不应检查更新');
+
+// 5) 请求失败（如限流）：静默且缓存
+metas['app-version'] = 'v0.4.2';
+reply = { ok: false, json: {} };
+inst = api.app();
+await inst.checkUpdate();
+await inst.checkUpdate();
+if (calls.length !== 1 || inst.update.latest) fail('失败应静默且被缓存: ' + JSON.stringify(calls));
+
+// 6) 非本仓库发布链接回退
+store = {}; calls = [];
+reply = { ok: true, json: { tag_name: 'v0.6.0', html_url: 'https://evil.example/x' } };
+inst = api.app();
+await inst.checkUpdate();
+if (inst.update.url !== 'https://github.com/EchoPing07/Qoder-2API-Go/releases/latest') {
+  fail('非本仓库链接未回退: ' + inst.update.url);
+}
+console.log('OK');
+})().catch(function (e) { console.error(e); process.exit(1); });
 `
 
 func TestPageLayerDoesNotShadowShell(t *testing.T) {
@@ -884,6 +1032,24 @@ func TestFrontendInitialLoad(t *testing.T) {
 	}
 	if out, err := exec.Command(node, args...).CombinedOutput(); err != nil {
 		t.Fatalf("前端行为测试失败: %v\n%s", err, out)
+	}
+}
+
+func TestCheckUpdateBehavior(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("未找到 node，跳过版本更新检查测试")
+	}
+	harness := filepath.Join(t.TempDir(), "update.cjs")
+	if err := os.WriteFile(harness, []byte(updateHarnessJS), 0o600); err != nil {
+		t.Fatalf("写入 update harness 失败: %v", err)
+	}
+	args := []string{harness, filepath.Join("assets", "app.js")}
+	for _, p := range pages {
+		args = append(args, filepath.Join("assets", "pages", p.key+".js"))
+	}
+	if out, err := exec.Command(node, args...).CombinedOutput(); err != nil {
+		t.Fatalf("版本更新检查测试失败: %v\n%s", err, out)
 	}
 }
 
