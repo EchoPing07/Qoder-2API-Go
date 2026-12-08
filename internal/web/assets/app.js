@@ -129,6 +129,7 @@ function appShell(){
       log_retention_days:90, log_max_entries:2000,
       default_checkin_time:'10:15',
       reasoning_guard_enabled:true, reasoning_mismatch_mode:'snap_up', reasoning_none_fallback:true,
+      credits_endpoint_enabled:true,
       env_managed:{}
     },
     pwForm:{current_password:'',new_password:''}, configHint:'',

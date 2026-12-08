@@ -6,6 +6,7 @@ PAGE('keys', {
   get callBase(){ return location.origin + '/v1'; },
   get callChat(){ return this.callBase + '/chat/completions'; },
   get callModels(){ return this.callBase + '/models'; },
+  get callCredits(){ return this.callBase + '/credits'; },
   get callCurl(){
     return `curl ${this.callChat} \\
   -H "Authorization: Bearer sk-xxxxxxxxxxxxxxxx" \\

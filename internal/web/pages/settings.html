@@ -195,6 +195,24 @@
               </div>
             </div>
 
+            <!-- 账户余额查询 -->
+            <div class="card">
+              <div class="card-head">
+                <h3>账户余额查询</h3>
+                <span class="env-badge" x-show="isConfigEnvPinned('credits_endpoint_enabled')">环境变量锁定</span>
+              </div>
+              <div class="switch-row" style="padding-bottom:2px">
+                <div>
+                  <div class="sw-label">启用获取账户余额接口（<code class="mono">GET /v1/credits</code>）</div>
+                  <p class="field-hint">默认开启，需 Bearer API Key 鉴权，汇总全部当前可用账号的剩余积分（Credits）；返回中的 <code class="mono">data.total_usage</code>、<code class="mono">data.total_credits</code> 与 <code class="mono">data.total_remaining</code> 均为总可用积分。</p>
+                </div>
+                <button type="button" class="switch" :class="config.credits_endpoint_enabled ? 'on' : ''"
+                        @click="config.credits_endpoint_enabled = !config.credits_endpoint_enabled"
+                        :disabled="isConfigEnvPinned('credits_endpoint_enabled')"
+                        aria-label="启用获取账户余额接口"></button>
+              </div>
+            </div>
+
             <!-- 修改管理密码 -->
             <div class="card">
               <div class="card-head">

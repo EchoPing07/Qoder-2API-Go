@@ -72,6 +72,11 @@
             <span class="v mono" x-text="callModels"></span>
             <button class="btn btn-ghost btn-sm" @click="copy(callModels)">复制</button>
           </div>
+          <div class="kv">
+            <span class="k">账户余额</span>
+            <span class="v mono" x-text="callCredits"></span>
+            <button class="btn btn-ghost btn-sm" @click="copy(callCredits)">复制</button>
+          </div>
           <div class="code-wrap">
             <pre class="code-block" x-text="callCurl"></pre>
             <button class="btn btn-ghost btn-sm btn-icon code-copy" title="复制调用示例" aria-label="复制调用示例" @click="copy(callCurl)"><span class="ic" x-html="ic('copy')"></span></button>

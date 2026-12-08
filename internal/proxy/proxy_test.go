@@ -831,3 +831,59 @@ func TestSuccessPassiveCreditsDeductionLoggingStatsAndCanonicalModel(t *testing.
 		t.Errorf("unexpected ByModel stats: %+v", stats.ByModel)
 	}
 }
+
+func TestCreditsEndpoint(t *testing.T) {
+	h := newHarness(t, nil,
+		accountSeed{ID: "cn-1", PAT: "pat-cn-1", Region: "cn", UserRemaining: 1000.1, TotalRemaining: 1200.1},
+		accountSeed{ID: "gl-1", PAT: "pat-gl-1", Region: "global", UserRemaining: 500.2, TotalRemaining: 500.2},
+		accountSeed{ID: "cn-disabled", PAT: "pat-cn-2", Region: "cn", UserRemaining: 999, TotalRemaining: 999, ManualDisabled: true},
+	)
+	_, mux := h.newHandler(nil)
+
+	// 1. Missing API key returns 401.
+	rec := doRequest(mux, http.MethodGet, "/v1/credits", "", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /v1/credits = %d, want 401", rec.Code)
+	}
+
+	// 2. Enabled by default: returns total available credits across usable accounts
+	// on data.total_usage (default client key), data.total_credits, data.remaining, and data.total_remaining.
+	rec = doRequest(mux, http.MethodGet, "/v1/credits", h.apiKey, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/credits = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			TotalCredits      float64 `json:"total_credits"`
+			TotalUsage        float64 `json:"total_usage"`
+			Remaining         float64 `json:"remaining"`
+			TotalRemaining    float64 `json:"total_remaining"`
+			CNRemaining       float64 `json:"cn_remaining"`
+			GlobalRemaining   float64 `json:"global_remaining"`
+			AvailableAccounts int     `json:"available_accounts"`
+			TotalAccounts     int     `json:"total_accounts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode /v1/credits: %v", err)
+	}
+	d := payload.Data
+	if d.TotalUsage != 1700.3 || d.TotalCredits != 1700.3 || d.Remaining != 1700.3 || d.TotalRemaining != 1700.3 {
+		t.Fatalf("unexpected credit balance fields: %+v", d)
+	}
+	if d.CNRemaining != 1200.1 || d.GlobalRemaining != 500.2 || d.AvailableAccounts != 2 || d.TotalAccounts != 3 {
+		t.Fatalf("unexpected credit metadata: %+v", d)
+	}
+
+	// 3. Hot-disabling CreditsEndpointEnabled causes /v1/credits to return 404.
+	if err := h.cfg.Update(func(c *config.Config) error {
+		c.CreditsEndpointEnabled = false
+		return nil
+	}); err != nil {
+		t.Fatalf("disable credits endpoint: %v", err)
+	}
+	rec = doRequest(mux, http.MethodGet, "/v1/credits", h.apiKey, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("disabled /v1/credits = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+}

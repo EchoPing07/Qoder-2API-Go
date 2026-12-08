@@ -18,10 +18,11 @@ type configView struct {
 	DefaultCheckinTime    string          `json:"default_checkin_time"`
 	CORSEnabled           bool            `json:"cors_enabled"`
 	CORSOrigins           string          `json:"cors_origins"`
-	ReasoningGuardEnabled bool            `json:"reasoning_guard_enabled"`
-	ReasoningMismatchMode string          `json:"reasoning_mismatch_mode"`
-	ReasoningNoneFallback bool            `json:"reasoning_none_fallback"`
-	EnvManaged            map[string]bool `json:"env_managed"`
+	ReasoningGuardEnabled  bool            `json:"reasoning_guard_enabled"`
+	ReasoningMismatchMode  string          `json:"reasoning_mismatch_mode"`
+	ReasoningNoneFallback  bool            `json:"reasoning_none_fallback"`
+	CreditsEndpointEnabled bool            `json:"credits_endpoint_enabled"`
+	EnvManaged             map[string]bool `json:"env_managed"`
 	Restart               string          `json:"restart,omitempty"`
 }
 
@@ -42,10 +43,11 @@ func (a *Admin) buildConfigView(restart string) configView {
 		DefaultCheckinTime:    c.DefaultCheckinTime,
 		CORSEnabled:           c.CORSEnabled,
 		CORSOrigins:           c.CORSOrigins,
-		ReasoningGuardEnabled: c.ReasoningGuardEnabled,
-		ReasoningMismatchMode: c.ReasoningMismatchMode,
-		ReasoningNoneFallback: c.ReasoningNoneFallback,
-		EnvManaged:            env,
+		ReasoningGuardEnabled:  c.ReasoningGuardEnabled,
+		ReasoningMismatchMode:  c.ReasoningMismatchMode,
+		ReasoningNoneFallback:  c.ReasoningNoneFallback,
+		CreditsEndpointEnabled: c.CreditsEndpointEnabled,
+		EnvManaged:             env,
 		Restart:               restart,
 	}
 }
@@ -66,9 +68,10 @@ func (a *Admin) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		DefaultCheckinTime    *string `json:"default_checkin_time"`
 		CORSEnabled           *bool   `json:"cors_enabled"`
 		CORSOrigins           *string `json:"cors_origins"`
-		ReasoningGuardEnabled *bool   `json:"reasoning_guard_enabled"`
-		ReasoningMismatchMode *string `json:"reasoning_mismatch_mode"`
-		ReasoningNoneFallback *bool   `json:"reasoning_none_fallback"`
+		ReasoningGuardEnabled  *bool   `json:"reasoning_guard_enabled"`
+		ReasoningMismatchMode  *string `json:"reasoning_mismatch_mode"`
+		ReasoningNoneFallback  *bool   `json:"reasoning_none_fallback"`
+		CreditsEndpointEnabled *bool   `json:"credits_endpoint_enabled"`
 	}
 	if err := readJSON(w, r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求格式错误")
@@ -92,6 +95,7 @@ func (a *Admin) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		checkEnvPin(env, "reasoning_guard_enabled", body.ReasoningGuardEnabled, prev.ReasoningGuardEnabled, nil),
 		checkEnvPin(env, "reasoning_mismatch_mode", body.ReasoningMismatchMode, prev.ReasoningMismatchMode, strings.TrimSpace),
 		checkEnvPin(env, "reasoning_none_fallback", body.ReasoningNoneFallback, prev.ReasoningNoneFallback, nil),
+		checkEnvPin(env, "credits_endpoint_enabled", body.CreditsEndpointEnabled, prev.CreditsEndpointEnabled, nil),
 	} {
 		if errMsg != "" {
 			writeJSONError(w, http.StatusBadRequest, errMsg)
@@ -138,6 +142,9 @@ func (a *Admin) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.ReasoningNoneFallback != nil {
 			c.ReasoningNoneFallback = *body.ReasoningNoneFallback
+		}
+		if body.CreditsEndpointEnabled != nil {
+			c.CreditsEndpointEnabled = *body.CreditsEndpointEnabled
 		}
 		return nil
 	}); err != nil {

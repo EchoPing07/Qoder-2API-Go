@@ -1079,6 +1079,51 @@ func (m *Manager) PoolStats() PoolStats {
 	}
 }
 
+// CreditsSummary aggregates remaining credits across all currently usable accounts
+// (st.Available() && !st.Quota.IsExceeded) without triggering upstream probes.
+func (m *Manager) CreditsSummary() CreditsSummary {
+	if m == nil {
+		return CreditsSummary{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var sum CreditsSummary
+	for _, id := range m.members {
+		st := m.accounts[id]
+		if st == nil {
+			continue
+		}
+		sum.TotalAccounts++
+		if !st.Available() || st.Quota.IsExceeded {
+			continue
+		}
+		sum.AvailableAccounts++
+		rem := math.Max(0, st.Quota.TotalRemaining)
+		capVal := math.Max(0, st.Quota.TotalCap)
+		sum.TotalRemaining += rem
+		sum.TotalCap += capVal
+		if st.Region == upstream.RegionGlobal {
+			sum.GlobalRemaining += rem
+		} else {
+			sum.CNRemaining += rem
+		}
+	}
+	sum.TotalRemaining = roundCredits(sum.TotalRemaining)
+	sum.TotalCap = roundCredits(sum.TotalCap)
+	sum.CNRemaining = roundCredits(sum.CNRemaining)
+	sum.GlobalRemaining = roundCredits(sum.GlobalRemaining)
+	return sum
+}
+
+func roundCredits(v float64) float64 {
+	r := math.Round(v*100) / 100
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
 // ── Async Persistence ──
 
 func (m *Manager) enqueuePersist(op persistOp) {

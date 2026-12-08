@@ -153,6 +153,17 @@ type PoolStats struct {
 	StickyMiss   int64  `json:"sticky_miss_total"`
 }
 
+// CreditsSummary aggregates available credits across currently usable accounts
+// (neither manually disabled nor auto-disabled and not quota-exceeded).
+type CreditsSummary struct {
+	TotalRemaining    float64 `json:"total_remaining"`
+	TotalCap          float64 `json:"total_cap"`
+	CNRemaining       float64 `json:"cn_remaining"`
+	GlobalRemaining   float64 `json:"global_remaining"`
+	AvailableAccounts int     `json:"available_accounts"`
+	TotalAccounts     int     `json:"total_accounts"`
+}
+
 func accountStateFromStore(a store.Account) *AccountState {
 	return &AccountState{
 		ID:                a.ID,

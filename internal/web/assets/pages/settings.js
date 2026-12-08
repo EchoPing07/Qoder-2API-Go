@@ -29,6 +29,7 @@ PAGE('settings', {
         reasoning_guard_enabled: r.reasoning_guard_enabled !== undefined ? !!r.reasoning_guard_enabled : true,
         reasoning_mismatch_mode: r.reasoning_mismatch_mode || 'snap_up',
         reasoning_none_fallback: r.reasoning_none_fallback !== undefined ? !!r.reasoning_none_fallback : true,
+        credits_endpoint_enabled: r.credits_endpoint_enabled !== undefined ? !!r.credits_endpoint_enabled : true,
         env_managed: (r.env_managed && typeof r.env_managed === 'object') ? r.env_managed : {},
       };
     }catch(e){ this.toast(e.message,'err'); }
@@ -95,6 +96,9 @@ PAGE('settings', {
     }
     if(!this.isConfigEnvPinned('reasoning_none_fallback')){
       body.reasoning_none_fallback = !!c.reasoning_none_fallback;
+    }
+    if(!this.isConfigEnvPinned('credits_endpoint_enabled')){
+      body.credits_endpoint_enabled = !!c.credits_endpoint_enabled;
     }
 
     this.busy(async()=>{

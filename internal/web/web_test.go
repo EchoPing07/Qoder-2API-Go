@@ -604,7 +604,7 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 
 	keysHTML := readEmbedded(t, pageFS, "pages/keys.html")
 	keysJS := readEmbedded(t, assetFS, "assets/pages/keys.js")
-	for _, want := range []string{`x-text="callBase"`, `x-text="callChat"`, `x-text="callModels"`, `x-text="callCurl"`, `editKeyNote(k)`, `saveKeyNote()`} {
+	for _, want := range []string{`x-text="callBase"`, `x-text="callChat"`, `x-text="callModels"`, `x-text="callCredits"`, `x-text="callCurl"`, `editKeyNote(k)`, `saveKeyNote()`} {
 		if !strings.Contains(keysHTML, want) {
 			t.Errorf("密钥页缺少 %s", want)
 		}
@@ -650,6 +650,8 @@ func TestV2PagesAndControlsWired(t *testing.T) {
 		`value="snap_up"`,
 		`value="snap_down"`,
 		`config.reasoning_none_fallback`,
+		`<h3>账户余额查询</h3>`,
+		`config.credits_endpoint_enabled`,
 	} {
 		if !strings.Contains(settingsHTML, want) {
 			t.Errorf("设置页缺少 %s", want)

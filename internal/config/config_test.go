@@ -35,9 +35,9 @@ func TestLoadDefaultsAndFirstRun(t *testing.T) {
 	if cfg.ProbeIntervalMinutes != DefaultProbeIntervalMinutes || cfg.DefaultCheckinTime != DefaultCheckinTime {
 		t.Fatalf("background settings mismatch: probe=%d checkin=%q", cfg.ProbeIntervalMinutes, cfg.DefaultCheckinTime)
 	}
-	if !cfg.ReasoningGuardEnabled || cfg.ReasoningMismatchMode != ReasoningMismatchSnapUp || !cfg.ReasoningNoneFallback {
-		t.Fatalf("reasoning defaults mismatch: guard=%v mode=%q none_fallback=%v",
-			cfg.ReasoningGuardEnabled, cfg.ReasoningMismatchMode, cfg.ReasoningNoneFallback)
+	if !cfg.ReasoningGuardEnabled || cfg.ReasoningMismatchMode != ReasoningMismatchSnapUp || !cfg.ReasoningNoneFallback || !cfg.CreditsEndpointEnabled {
+		t.Fatalf("reasoning/credits defaults mismatch: guard=%v mode=%q none_fallback=%v credits=%v",
+			cfg.ReasoningGuardEnabled, cfg.ReasoningMismatchMode, cfg.ReasoningNoneFallback, cfg.CreditsEndpointEnabled)
 	}
 	if cfg.LogRetentionDays != DefaultLogRetentionDays || cfg.LogMaxEntries != DefaultLogMaxEntries {
 		t.Fatalf("log limits = %d/%d, want %d/%d", cfg.LogRetentionDays, cfg.LogMaxEntries, DefaultLogRetentionDays, DefaultLogMaxEntries)
@@ -65,6 +65,7 @@ func TestReasoningExplicitFalsePreservedOnReload(t *testing.T) {
 		c.ReasoningGuardEnabled = false
 		c.ReasoningMismatchMode = ReasoningMismatchStrict
 		c.ReasoningNoneFallback = false
+		c.CreditsEndpointEnabled = false
 		c.PoolMaxRetry = 0
 		return nil
 	})
@@ -82,6 +83,9 @@ func TestReasoningExplicitFalsePreservedOnReload(t *testing.T) {
 	}
 	if cfg.ReasoningNoneFallback {
 		t.Fatal("ReasoningNoneFallback should stay false after reload")
+	}
+	if cfg.CreditsEndpointEnabled {
+		t.Fatal("CreditsEndpointEnabled should stay false after reload")
 	}
 	if cfg.ReasoningMismatchMode != ReasoningMismatchStrict {
 		t.Fatalf("ReasoningMismatchMode = %q, want strict", cfg.ReasoningMismatchMode)
@@ -107,8 +111,8 @@ func TestPartialJSONPreservesReasoningDefaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	cfg := mgr.Get()
-	if !cfg.ReasoningGuardEnabled || !cfg.ReasoningNoneFallback || cfg.ReasoningMismatchMode != ReasoningMismatchSnapUp {
-		t.Fatalf("partial JSON should inherit reasoning defaults, got %+v", cfg)
+	if !cfg.ReasoningGuardEnabled || !cfg.ReasoningNoneFallback || !cfg.CreditsEndpointEnabled || cfg.ReasoningMismatchMode != ReasoningMismatchSnapUp {
+		t.Fatalf("partial JSON should inherit reasoning/credits defaults, got %+v", cfg)
 	}
 }
 
@@ -163,6 +167,7 @@ func TestEnvOverridesAndPinning(t *testing.T) {
 	t.Setenv("QODER_REASONING_GUARD_ENABLED", "false")
 	t.Setenv("QODER_REASONING_MISMATCH_MODE", "snap_down")
 	t.Setenv("QODER_REASONING_NONE_FALLBACK", "false")
+	t.Setenv("QODER_CREDITS_ENDPOINT_ENABLED", "false")
 	t.Setenv("QODER_LOG_RETENTION_DAYS", "30")
 	t.Setenv("QODER_LOG_MAX_ENTRIES", "5000")
 
@@ -183,8 +188,8 @@ func TestEnvOverridesAndPinning(t *testing.T) {
 	if cfg.ProbeIntervalMinutes != 30 || cfg.DefaultCheckinTime != "08:30" {
 		t.Fatalf("probe/checkin mismatch: %+v", cfg)
 	}
-	if cfg.ReasoningGuardEnabled || cfg.ReasoningMismatchMode != ReasoningMismatchSnapDown || cfg.ReasoningNoneFallback {
-		t.Fatalf("reasoning env mismatch: %+v", cfg)
+	if cfg.ReasoningGuardEnabled || cfg.ReasoningMismatchMode != ReasoningMismatchSnapDown || cfg.ReasoningNoneFallback || cfg.CreditsEndpointEnabled {
+		t.Fatalf("reasoning/credits env mismatch: %+v", cfg)
 	}
 	if !mgr.VerifyAdminPassword("env-pass-99") {
 		t.Fatal("env admin password should verify")
@@ -200,15 +205,16 @@ func TestEnvOverridesAndPinning(t *testing.T) {
 		c.Port = 9999
 		c.PoolStrategy = PoolStrategyBalanced
 		c.ReasoningMismatchMode = ReasoningMismatchStrict
+		c.CreditsEndpointEnabled = true
 		return nil
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	after := mgr.Get()
-	if after.Port != 18080 || after.PoolStrategy != PoolStrategyCreditsFirst || after.ReasoningMismatchMode != ReasoningMismatchSnapDown {
+	if after.Port != 18080 || after.PoolStrategy != PoolStrategyCreditsFirst || after.ReasoningMismatchMode != ReasoningMismatchSnapDown || after.CreditsEndpointEnabled {
 		t.Fatalf("env-pinned fields were overwritten: %+v", after)
 	}
-	if !mgr.IsEnvManaged("port") || !mgr.IsEnvManaged("admin_password_hash") {
+	if !mgr.IsEnvManaged("port") || !mgr.IsEnvManaged("admin_password_hash") || !mgr.IsEnvManaged("credits_endpoint_enabled") {
 		t.Fatal("IsEnvManaged should report true for env-pinned fields")
 	}
 }

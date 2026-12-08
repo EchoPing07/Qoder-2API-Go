@@ -60,9 +60,10 @@ const (
 	MaxProbeIntervalMinutes     = 24 * 60
 	DefaultCheckinTime          = "10:15"
 
-	DefaultReasoningGuardEnabled = true
-	DefaultReasoningMismatchMode = ReasoningMismatchSnapUp
-	DefaultReasoningNoneFallback = true
+	DefaultReasoningGuardEnabled  = true
+	DefaultReasoningMismatchMode  = ReasoningMismatchSnapUp
+	DefaultReasoningNoneFallback  = true
+	DefaultCreditsEndpointEnabled = true
 
 	DefaultLogRetentionDays = 90
 	MaxLogRetentionDays     = 3650
@@ -95,9 +96,10 @@ type Config struct {
 	ProbeIntervalMinutes int    `json:"probe_interval_minutes"`
 	DefaultCheckinTime   string `json:"default_checkin_time"`
 
-	ReasoningGuardEnabled bool   `json:"reasoning_guard_enabled"`
-	ReasoningMismatchMode string `json:"reasoning_mismatch_mode"`
-	ReasoningNoneFallback bool   `json:"reasoning_none_fallback"`
+	ReasoningGuardEnabled  bool   `json:"reasoning_guard_enabled"`
+	ReasoningMismatchMode  string `json:"reasoning_mismatch_mode"`
+	ReasoningNoneFallback  bool   `json:"reasoning_none_fallback"`
+	CreditsEndpointEnabled bool   `json:"credits_endpoint_enabled"`
 
 	LogRetentionDays int `json:"log_retention_days"`
 	LogMaxEntries    int `json:"log_max_entries"`
@@ -117,10 +119,11 @@ func Defaults() Config {
 		PoolCoolMaxMinutes:    DefaultPoolCoolMaxMinutes,
 		ProbeIntervalMinutes:  DefaultProbeIntervalMinutes,
 		DefaultCheckinTime:    DefaultCheckinTime,
-		ReasoningGuardEnabled: DefaultReasoningGuardEnabled,
-		ReasoningMismatchMode: DefaultReasoningMismatchMode,
-		ReasoningNoneFallback: DefaultReasoningNoneFallback,
-		LogRetentionDays:      DefaultLogRetentionDays,
+		ReasoningGuardEnabled:  DefaultReasoningGuardEnabled,
+		ReasoningMismatchMode:  DefaultReasoningMismatchMode,
+		ReasoningNoneFallback:  DefaultReasoningNoneFallback,
+		CreditsEndpointEnabled: DefaultCreditsEndpointEnabled,
+		LogRetentionDays:       DefaultLogRetentionDays,
 		LogMaxEntries:         DefaultLogMaxEntries,
 	}
 }
@@ -563,6 +566,7 @@ func (m *Manager) applyEnvOverrides(cfg *Config) {
 		}
 	}
 	envBool("QODER_REASONING_NONE_FALLBACK", "reasoning_none_fallback", &cfg.ReasoningNoneFallback)
+	envBool("QODER_CREDITS_ENDPOINT_ENABLED", "credits_endpoint_enabled", &cfg.CreditsEndpointEnabled)
 
 	envIntRange("QODER_LOG_RETENTION_DAYS", "log_retention_days", 1, MaxLogRetentionDays, &cfg.LogRetentionDays)
 	envIntRange("QODER_LOG_MAX_ENTRIES", "log_max_entries", MinLogMaxEntries, MaxLogMaxEntries, &cfg.LogMaxEntries)
@@ -672,6 +676,9 @@ func (m *Manager) restoreEnvPinnedLocked(nc *Config) {
 	}
 	if m.envSets["reasoning_none_fallback"] {
 		nc.ReasoningNoneFallback = m.cfg.ReasoningNoneFallback
+	}
+	if m.envSets["credits_endpoint_enabled"] {
+		nc.CreditsEndpointEnabled = m.cfg.CreditsEndpointEnabled
 	}
 	if m.envSets["log_retention_days"] {
 		nc.LogRetentionDays = m.cfg.LogRetentionDays

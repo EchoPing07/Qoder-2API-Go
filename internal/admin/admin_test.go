@@ -950,6 +950,7 @@ func TestConfigReasoningRoundTripEnvProtectionAndLegacyRoutes(t *testing.T) {
 		"log_retention_days", "log_max_entries", "default_checkin_time",
 		"cors_enabled", "cors_origins",
 		"reasoning_guard_enabled", "reasoning_mismatch_mode", "reasoning_none_fallback",
+		"credits_endpoint_enabled",
 		"env_managed",
 	)
 	if int(cfgObj["port"].(float64)) != 19090 {
@@ -970,13 +971,14 @@ func TestConfigReasoningRoundTripEnvProtectionAndLegacyRoutes(t *testing.T) {
 		t.Fatalf("expected 400 modifying env-managed pool_strategy, got %d", rEnvPool.Code)
 	}
 
-	// 3. Hot update reasoning config (no restart hint when host/port/max_concurrency unchanged)
+	// 3. Hot update reasoning & credits config (no restart hint when host/port/max_concurrency unchanged)
 	rPutHot := h.do(http.MethodPut, "/admin/api/config", map[string]any{
-		"reasoning_guard_enabled": false,
-		"reasoning_mismatch_mode": "strict",
-		"reasoning_none_fallback": false,
-		"cors_enabled":            true,
-		"cors_origins":            "https://app.example.com",
+		"reasoning_guard_enabled":  false,
+		"reasoning_mismatch_mode":  "strict",
+		"reasoning_none_fallback":  false,
+		"credits_endpoint_enabled": false,
+		"cors_enabled":             true,
+		"cors_origins":             "https://app.example.com",
 	}, cookie)
 	if rPutHot.Code != http.StatusOK {
 		t.Fatalf("PUT hot config = %d %s", rPutHot.Code, rPutHot.Body.String())
@@ -985,8 +987,9 @@ func TestConfigReasoningRoundTripEnvProtectionAndLegacyRoutes(t *testing.T) {
 	if _, hasRestart := hotResp["restart"]; hasRestart {
 		t.Fatalf("unexpected restart hint when host/port/max_concurrency unchanged: %v", hotResp)
 	}
-	if hotResp["reasoning_guard_enabled"] != false || hotResp["reasoning_mismatch_mode"] != "strict" || hotResp["reasoning_none_fallback"] != false {
-		t.Fatalf("reasoning round-trip failed: %v", hotResp)
+	if hotResp["reasoning_guard_enabled"] != false || hotResp["reasoning_mismatch_mode"] != "strict" ||
+		hotResp["reasoning_none_fallback"] != false || hotResp["credits_endpoint_enabled"] != false {
+		t.Fatalf("reasoning/credits round-trip failed: %v", hotResp)
 	}
 
 	// 4. Changing max_concurrency emits restart hint

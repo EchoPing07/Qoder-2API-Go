@@ -444,3 +444,60 @@ func TestUpdateNoteResetSessionsAndCleanupExpiredCools(t *testing.T) {
 		t.Errorf("CleanupExpiredCools removed = %d, want 1", removed)
 	}
 }
+
+func TestCreditsSummaryOnlyCountsAvailableNonExceededAccounts(t *testing.T) {
+	now := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	accs := []store.Account{
+		{ID: "cn-ok-1", PAT: "p1", Region: "cn", TotalCap: 2000, TotalRemaining: 1200.1},
+		{ID: "cn-ok-2", PAT: "p2", Region: "cn", TotalCap: 1000, TotalRemaining: 300.2},
+		{ID: "gl-ok", PAT: "p3", Region: "global", TotalCap: 1500, TotalRemaining: 500.05},
+		{ID: "cn-manual-disabled", PAT: "p4", Region: "cn", TotalCap: 1000, TotalRemaining: 999, ManualDisabled: true},
+		{ID: "cn-auto-cred", PAT: "p5", Region: "cn", TotalCap: 1000, TotalRemaining: 888, AutoDisabled: store.AutoDisabledCredential},
+		{ID: "cn-auto-quota", PAT: "p6", Region: "cn", TotalCap: 1000, TotalRemaining: 777, AutoDisabled: store.AutoDisabledQuota},
+		{ID: "gl-exceeded", PAT: "p7", Region: "global", TotalCap: 1000, TotalRemaining: 666, IsExceeded: true},
+	}
+	for i := range accs {
+		if err := st.CreateAccount(&accs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := New(cfg, st, WithClock(func() time.Time { return now }))
+	t.Cleanup(m.Close)
+
+	// Per-model cooldown is temporary and should NOT exclude the account's available credits.
+	m.NoteError("cn-ok-1", "s1", "qwen4-max", upstream.ClassifiedError{Kind: upstream.ErrKindBusy})
+
+	sum := m.CreditsSummary()
+	if sum.TotalAccounts != 7 || sum.AvailableAccounts != 3 {
+		t.Fatalf("accounts = %d/%d, want 3/7", sum.AvailableAccounts, sum.TotalAccounts)
+	}
+	if sum.TotalRemaining != 2000.35 {
+		t.Fatalf("TotalRemaining = %v, want 2000.35", sum.TotalRemaining)
+	}
+	if sum.TotalCap != 4500 {
+		t.Fatalf("TotalCap = %v, want 4500", sum.TotalCap)
+	}
+	if sum.CNRemaining != 1500.3 || sum.GlobalRemaining != 500.05 {
+		t.Fatalf("region split = cn:%v global:%v, want 1500.3 / 500.05", sum.CNRemaining, sum.GlobalRemaining)
+	}
+
+	// Passive credit deduction on NoteSuccess should immediately reduce CreditsSummary.
+	m.NoteSuccess("cn-ok-1", "s1", "qwen4-max", false, 0.35, true)
+	after := m.CreditsSummary()
+	if after.TotalRemaining != 2000 {
+		t.Fatalf("TotalRemaining after deduction = %v, want 2000", after.TotalRemaining)
+	}
+}

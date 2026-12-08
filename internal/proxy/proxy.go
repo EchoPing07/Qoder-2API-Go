@@ -1,5 +1,5 @@
 // Package proxy implements the OpenAI-compatible HTTP endpoints
-// (/v1/chat/completions, /v1/models, /health) and CORS middleware.
+// (/v1/chat/completions, /v1/models, /v1/credits, /health) and CORS middleware.
 package proxy
 
 import (
@@ -46,7 +46,7 @@ type recordJob struct {
 	stat *store.StatDelta
 }
 
-// Handler serves /v1/chat/completions, /v1/models, and /health.
+// Handler serves /v1/chat/completions, /v1/models, /v1/credits, and /health.
 type Handler struct {
 	cfg     *config.Manager
 	st      *store.Store
@@ -145,6 +145,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /v1/chat/completions", h.ChatCompletions)
 	mux.HandleFunc("GET /v1/models", h.Models)
+	mux.HandleFunc("GET /v1/credits", h.Credits)
 	mux.HandleFunc("GET /health", h.Health)
 }
 
@@ -175,6 +176,46 @@ func (h *Handler) Models(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// Credits handles GET /v1/credits.
+// Enabled by default via CreditsEndpointEnabled; requires Bearer API key auth
+// and returns the aggregated available credits across all usable pool accounts.
+// To work zero-config with clients expecting OpenRouter-style keys (such as
+// `data.total_usage` or `data.total_credits`), total_usage, total_credits,
+// remaining, and total_remaining all report the total available credits.
+func (h *Handler) Credits(w http.ResponseWriter, r *http.Request) {
+	if !h.creditsEndpointEnabled() {
+		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "endpoint_disabled", "Credits endpoint is disabled")
+		return
+	}
+	if !h.authenticate(w, r, nil) {
+		return
+	}
+	var sum pool.CreditsSummary
+	if h.pool != nil {
+		sum = h.pool.CreditsSummary()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": map[string]any{
+			"total_credits":      sum.TotalRemaining,
+			"total_usage":        sum.TotalRemaining,
+			"remaining":          sum.TotalRemaining,
+			"total_remaining":    sum.TotalRemaining,
+			"total_cap":          sum.TotalCap,
+			"cn_remaining":       sum.CNRemaining,
+			"global_remaining":   sum.GlobalRemaining,
+			"available_accounts": sum.AvailableAccounts,
+			"total_accounts":     sum.TotalAccounts,
+		},
+	})
+}
+
+func (h *Handler) creditsEndpointEnabled() bool {
+	if h == nil || h.cfg == nil {
+		return config.DefaultCreditsEndpointEnabled
+	}
+	return h.cfg.Get().CreditsEndpointEnabled
 }
 
 // ChatCompletions handles POST /v1/chat/completions.

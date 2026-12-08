@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **OpenAI API 兼容**：支持 `POST /v1/chat/completions`、`GET /v1/models`（需 Bearer API Key 鉴权）与 `GET /health`；支持流式 SSE（`stream_options.include_usage: true`）、多模态图片输入（请求体上限 **48 MiB**）及 Tool Calls。
+- **OpenAI API 兼容**：支持 `POST /v1/chat/completions`、`GET /v1/models`、`GET /v1/credits`（默认开启，可热关闭，需 Bearer API Key 鉴权）与 `GET /health`；支持流式 SSE（`stream_options.include_usage: true`）、多模态图片输入（请求体上限 **48 MiB**）及 Tool Calls。
 - **单实例双区共存与严格路由**：同时管理国内版（`cn`，`qoder.com.cn`）与国际版（`global`，`qoder.sh`）账号。唯一区域前缀为 **`gl/`**：无前缀固定走国区，`gl/` 前缀固定走国际区，**绝不暗中跨区回退**。
 - **小写规范模型 ID 与不区分大小写匹配**：`/v1/models`、响应 `model`、日志、统计、粘性与冷却键一律使用小写规范 ID（如 `qwen4-max`、`gl/xxx`），请求侧不区分大小写匹配。
 - **零静态表动态双区目录**：移除所有硬编码静态模型表，按区域独立缓存上游 `model/list`；后台每 **10 分钟**自动刷新，`GET /v1/models` 与模型未命中触发 **60 秒防抖** + `singleflight` 并发合并；拉取采用独立后台 `context`（不受单请求取消打断），失败保留上次有效缓存，且**不计入账号请求数**。
@@ -110,6 +110,7 @@ scripts/service.sh update     # 重新编译二进制并重启
 | `QODER_REASONING_GUARD_ENABLED` | `true` | 是否启用 `reasoning_effort` 校验与档位吸附 |
 | `QODER_REASONING_MISMATCH_MODE` | `snap_up` | 档位不匹配策略：`strict` / `snap_up` / `snap_down` |
 | `QODER_REASONING_NONE_FALLBACK` | `true` | 模型不支持关闭思考时，收到 `none` 是否自动吸附到最低支持档位 |
+| `QODER_CREDITS_ENDPOINT_ENABLED` | `true` | 是否启用 `GET /v1/credits` 账户余额查询接口（返回所有当前可用账号的总剩余积分） |
 | `QODER_LOG_RETENTION_DAYS` | `90`（1–3650） | 请求日志保留天数 |
 | `QODER_LOG_MAX_ENTRIES` | `2000`（100–50000） | 请求日志最大条数 |
 | `QODER_SIGNATURE_SECRET` | 内置值 | COSY 请求签名密钥覆盖 |
@@ -207,6 +208,7 @@ curl http://localhost:10081/v1/chat/completions \
 | --- | --- | --- | --- |
 | `/v1/chat/completions` | `POST` | Bearer API Key | OpenAI 兼容聊天补全（48 MiB 请求体上限，支持流式 SSE） |
 | `/v1/models` | `GET` | Bearer API Key | 动态双区模型列表（按已配置账号区域输出小写规范 ID） |
+| `/v1/credits` | `GET` | Bearer API Key | 账户余额查询（默认开启，汇总所有当前可用账号的剩余 Credits；`data.total_usage` / `data.total_credits` / `data.total_remaining` 均返回总可用积分） |
 | `/health` | `GET` | 免鉴权 | 轻量存活探针，返回 `{"status":"ok"}` |
 
 ### 管理 API（`/admin/api/*`）
