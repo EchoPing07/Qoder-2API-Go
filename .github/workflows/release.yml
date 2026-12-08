@@ -22,7 +22,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: Vet
         run: go vet ./...
@@ -81,7 +81,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       # 登录页版本号经 ldflags -X main.Version 注入（见 main.go Version 注释）：
       # tag 触发时取 tag 名去掉 v 前缀（VersionDisplay 会统一补 v）；

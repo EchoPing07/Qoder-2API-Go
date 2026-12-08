@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -16,6 +16,8 @@ WORKDIR /app
 COPY --from=builder /build/qoder2api .
 ENV QODER_HOST=0.0.0.0 \
     QODER_PORT=10081 \
+    QODER_DATA_DIR=/app/data \
     TZ=Asia/Shanghai
+VOLUME ["/app/data"]
 EXPOSE 10081
 CMD ["./qoder2api"]

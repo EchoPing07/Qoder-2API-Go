@@ -6,8 +6,9 @@ services:
     ports:
       - "10081:10081"
     environment:
-      QODER_DATA_PATH: /app/data/data.json
+      QODER_DATA_DIR: /app/data
       QODER_CORS_ORIGINS: ${QODER_CORS_ORIGINS:-}
+      # TZ: Asia/Shanghai
     volumes:
       - qoder2api-data:/app/data
 

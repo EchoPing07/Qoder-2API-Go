@@ -5,12 +5,13 @@
 #
 # Overridable via environment variables:
 #   QODER_BIN        installed binary path                (default ~/.local/bin/qoder2api)
-#   QODER_DATA_DIR   runtime dir (data.json + logs)       (default ~/.local/share/qoder2api)
+#   QODER_DATA_DIR   runtime dir (config.json, qoder2api.db, logs) (default ~/.local/share/qoder2api)
 #   QODER_LABEL      launchd label                        (default com.qoder2api.service)
 #
-# The port is deliberately NOT settable here: it lives in data.json, which is
-# what the admin panel edits. main.go lets a QODER_PORT environment variable
-# outrank that file, so pinning a port into the plist would silently make the
+# The port is deliberately NOT settable here: it lives in config.json, which is
+# what the admin panel edits (legacy data.json is automatically migrated to
+# config.json + qoder2api.db on startup). A QODER_PORT environment variable
+# outranks config.json, so pinning a port into the plist would silently make the
 # panel's port setting a no-op. Change the port in the panel, then `restart`.
 #
 # macOS-only: this script drives `launchctl` and `codesign`. On other systems
@@ -24,7 +25,8 @@ set -euo pipefail
 LABEL="${QODER_LABEL:-com.qoder2api.service}"
 BIN="${QODER_BIN:-$HOME/.local/bin/qoder2api}"
 RUN_DIR="${QODER_DATA_DIR:-$HOME/.local/share/qoder2api}"
-DATA_FILE="$RUN_DIR/data.json"
+CONFIG_FILE="$RUN_DIR/config.json"
+LEGACY_DATA_FILE="$RUN_DIR/data.json"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$RUN_DIR/service.log"
 ERRLOG="$RUN_DIR/service.err.log"
@@ -43,15 +45,20 @@ require_macos() {
 
 is_loaded() { launchctl print "$DOMAIN/$LABEL" &>/dev/null; }
 
-# The port belongs to data.json (the admin panel owns it); DEFAULT_PORT applies
-# only before the panel has ever saved one.
+# The port belongs to config.json (the admin panel owns it; legacy data.json is
+# checked as fallback before first migration); DEFAULT_PORT applies otherwise.
 service_port() {
-    local p=""
-    [[ -f "$DATA_FILE" ]] && p=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1/p' \
-        "$DATA_FILE" | head -n 1 || true)
+    local p="" cfg=""
+    if [[ -f "$CONFIG_FILE" ]]; then
+        cfg="$CONFIG_FILE"
+    elif [[ -f "$LEGACY_DATA_FILE" ]]; then
+        cfg="$LEGACY_DATA_FILE"
+    fi
+    [[ -n "$cfg" ]] && p=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1/p' \
+        "$cfg" | head -n 1 || true)
     p="${p:-$DEFAULT_PORT}"
     if ! [[ "$p" =~ ^[0-9]{1,5}$ ]] || ((10#$p < 1 || 10#$p > 65535)); then
-        echo "ERROR: $DATA_FILE has no usable port ('$p'); set it in the admin panel." >&2
+        echo "ERROR: ${cfg:-$CONFIG_FILE} has no usable port ('$p'); set it in the admin panel." >&2
         return 1
     fi
     echo "$((10#$p))"
@@ -60,7 +67,7 @@ service_port() {
 # Port the loaded job is actually listening on (empty when it has no socket).
 # lsof against the job's pid is exact; the environment `launchctl print`
 # reports is frozen at bootstrap time, so it keeps showing the old port after
-# data.json changes.
+# config.json changes.
 job_port() {
     command -v lsof >/dev/null 2>&1 || return 0
     local pid
@@ -102,7 +109,7 @@ write_plist() {
     <key>WorkingDirectory</key><string>$r</string>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>QODER_DATA_PATH</key><string>$r/data.json</string>
+        <key>QODER_DATA_DIR</key><string>$r</string>
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -124,7 +131,7 @@ PLIST_EOF
 }
 
 # Poll /health instead of `sleep 2` + "Started.", so a job that crash-loops on
-# an unreadable data.json is not reported as successfully started.
+# an unreadable config.json or qoder2api.db is not reported as successfully started.
 wait_for_health() {
     command -v curl >/dev/null 2>&1 || { sleep 2; return 0; }
     local _
@@ -169,7 +176,7 @@ cmd_install() {
         echo "Binary not found at $BIN. Building from source..."
         build_binary
     fi
-    echo "Installed. The port comes from $DATA_FILE (currently $port):"
+    echo "Installed. The port comes from $CONFIG_FILE (currently $port; legacy data.json migrates automatically):"
     echo "the admin panel owns it, so a panel change applies after '$0 restart'."
     echo "Use '$0 start' to start it."
 }
@@ -230,7 +237,7 @@ cmd_restart() {
 cmd_status() {
     require_macos
     local port active url code
-    # Resolve the port first: a corrupt data.json is worth reporting even when
+    # Resolve the port first: a corrupt config.json is worth reporting even when
     # the job happens to be unloaded, since it blocks every command after it.
     port=$(service_port) || return 1
     if ! is_loaded; then
@@ -240,12 +247,12 @@ cmd_status() {
     launchctl print "$DOMAIN/$LABEL" 2>/dev/null |
         grep -E '^[[:space:]]*(state|pid|last exit code) = ' |
         sed 's/^[[:space:]]*//' | head -n 3 || true
-    # Probe the port the process is really bound to. Probing data.json's port
+    # Probe the port the process is really bound to. Probing config.json's port
     # while the job still runs on the previous one is how a healthy service
     # gets reported as "not responding".
     active=$(job_port)
     if [[ -n "$active" && "$active" != "$port" ]]; then
-        echo "NOTE: the running job is on port $active, but $DATA_FILE says $port;"
+        echo "NOTE: the running job is on port $active, but $CONFIG_FILE says $port;"
         echo "      run '$0 restart' to apply the change."
     fi
     url="http://127.0.0.1:${active:-$port}/health"

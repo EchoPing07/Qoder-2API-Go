@@ -3,7 +3,17 @@
 dist/
 
 # Data files (runtime generated)
+data/
 data.json
+data.json.bak
+config.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Temporary design docs
+docs/REFACTOR-DESIGN.md
 
 # Local reference repos (do not push)
 references/
