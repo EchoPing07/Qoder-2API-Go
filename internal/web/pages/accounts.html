@@ -1,0 +1,315 @@
+      <section x-cloak class="space">
+        <header class="page-head">
+          <h1>账号</h1>
+          <div class="page-actions">
+            <button class="btn btn-secondary btn-sm" @click="probeAllAccounts()" :disabled="probingAll || loading || !accounts.length">
+              <span class="spin" x-show="probingAll"></span>
+              <span class="ic" x-show="!probingAll" x-html="ic('refresh')"></span>全部探测
+            </button>
+            <button class="btn btn-secondary btn-sm" @click="resetPoolSessions()" :disabled="loading || !accounts.length">重置会话</button>
+            <a class="btn btn-secondary btn-sm" href="https://qoder.cn/account/integrations" target="_blank" rel="noreferrer">
+              <span class="ic" x-html="ic('external')"></span>创建令牌
+            </a>
+            <button class="btn btn-sm" @click="accountModal=true"><span class="ic" x-html="ic('plus')"></span>添加账号</button>
+          </div>
+        </header>
+
+        <!-- ═══ 正交号池账号列表 ═══ -->
+        <div class="card">
+          <div class="card-head">
+            <h3>号池状态</h3>
+            <span class="muted-xs" x-show="poolLoaded"
+                  x-text="(pool?pool.member_count:accounts.length) + ' 个账号 · ' + (pool?pool.available_now:0) + ' 个可用 · ' + (pool?pool.session_count:0) + ' 个活跃会话 · 粘性命中 ' + stickyHitRateText"></span>
+            <div class="spacer"></div>
+            <button class="btn btn-ghost btn-sm" @click="loadAccounts()" :disabled="loading" title="刷新账号池快照">
+              <span class="ic" x-html="ic('refresh')"></span>刷新
+            </button>
+          </div>
+
+          <div class="empty" x-show="!poolLoaded && !accounts.length">
+            <span class="spin" style="width:18px;height:18px"></span>加载中…
+          </div>
+
+          <div class="table-wrap" x-show="accounts.length">
+            <table>
+              <thead>
+                <tr>
+                  <th>账号 / 区域 / 套餐</th>
+                  <th>正交状态</th>
+                  <th>周期额度 / 加油包 / 重置</th>
+                  <th>模型冷却</th>
+                  <th>会话 / 并发 / 成功率</th>
+                  <th style="text-align:right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="acc in accounts" :key="acc.id">
+                  <tr>
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap">
+                        <span style="font-weight:600" x-text="acc.note || '未命名账号'"></span>
+                        <span class="badge" :class="acc.region==='global'?'badge-info':'badge-muted'" x-text="regionBadge(acc.region)"></span>
+                        <span class="badge badge-muted" x-show="acc.user_tag || acc.plan" x-text="acc.user_tag || acc.plan"></span>
+                        <span class="badge badge-muted" x-show="acc.org_name" x-text="acc.org_name"></span>
+                      </div>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:3px">
+                        <code class="key-chip" :title="acc.pat_masked" x-text="acc.pat_masked"></code>
+                      </div>
+                    </td>
+
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap">
+                        <span class="badge" :class="poolStateClass(acc)" x-text="poolStateText(acc)"></span>
+                        <span class="badge badge-err" x-show="acc.manual_disabled && acc.auto_disabled"
+                              x-text="acc.auto_disabled==='quota'?'同时额度耗尽':'同时凭证失效'"></span>
+                      </div>
+                      <div class="muted-xs wrap" style="max-width:200px;margin-top:3px"
+                           x-show="acc.auto_disabled_msg"
+                           :title="acc.auto_disabled_msg"
+                           x-text="acc.auto_disabled_msg"></div>
+                    </td>
+
+                    <td>
+                      <div class="quota-stack">
+                        <template x-if="!acc.checked_at">
+                          <span class="muted-xs">尚未探测</span>
+                        </template>
+                        <template x-if="acc.checked_at > 0">
+                          <div>
+                            <div class="quota-bar-row" x-show="Number(acc.user_total||0) > 0">
+                              <div class="bar"><div :class="acc.is_exceeded?'err':''" :style="'width:'+(userQuotaRatio(acc)*100)+'%'"></div></div>
+                              <span class="mono muted-xs" x-text="'周期 ' + fmtCredits(acc.user_remaining) + ' / ' + fmtCredits(acc.user_total)"></span>
+                            </div>
+                            <div class="row muted-xs" style="gap:8px;margin-top:2px">
+                              <span x-show="Number(acc.addon_total||0) > 0 || Number(acc.addon_remaining||0) > 0"
+                                    x-text="'加油包 ' + fmtCredits(acc.addon_remaining)"></span>
+                              <span x-show="Number(acc.org_cap||0) > 0 || Number(acc.org_remaining||0) > 0"
+                                    x-text="'组织 ' + fmtCredits(acc.org_remaining) + (acc.org_available ? '' : '(不可用)')"></span>
+                              <span x-show="!Number(acc.user_total||0) && !Number(acc.addon_total||0) && !Number(acc.org_cap||0)"
+                                    x-text="'总剩余 ' + fmtCredits(acc.total_remaining)"></span>
+                            </div>
+                            <div class="muted-xs" style="margin-top:2px">
+                              <span x-show="Number(acc.next_reset_at_ms||0) > 0" x-text="resetCountdown(acc.next_reset_at_ms)"></span>
+                              <span x-show="Number(acc.next_reset_at_ms||0) > 0 && acc.checked_at"> · </span>
+                              <span :title="acc.last_probe_msg || ''" x-text="'探测 ' + ts(acc.checked_at)"></span>
+                              <span class="badge badge-err" style="margin-left:4px" x-show="acc.checked_at && !acc.last_probe_ok" :title="acc.last_probe_msg">失败</span>
+                            </div>
+                          </div>
+                        </template>
+                      </div>
+                    </td>
+
+                    <td>
+                      <div class="cool-list" x-show="(acc.model_cooldowns||[]).length">
+                        <template x-for="c in (acc.model_cooldowns||[])" :key="acc.id + '-' + c.model">
+                          <span class="cool-tag" :title="(c.reason||c.code||'冷却中') + ' · 截止 ' + ts(c.until, true)">
+                            <span class="mono" x-text="c.model"></span>
+                            <span x-text="coolLeft(c.until)"></span>
+                            <button type="button" class="cool-clear" @click="clearModelCool(acc, c)" title="清除此模型冷却" aria-label="清除冷却">×</button>
+                          </span>
+                        </template>
+                      </div>
+                      <span class="muted-xs" x-show="!(acc.model_cooldowns||[]).length">—</span>
+                    </td>
+
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap">
+                        <span class="mono" x-text="(acc.bound_sessions||0) + ' 会话'"></span>
+                        <span class="badge" :class="(acc.inflight||0) > 0 ? 'badge-ok' : 'badge-muted'"
+                              x-text="'在途 ' + (acc.inflight||0) + (acc.capacity ? '/' + acc.capacity : '')"></span>
+                      </div>
+                      <div class="muted-xs mono" style="margin-top:3px"
+                           x-text="'成功 ' + fmt(acc.success_count||0) + ' / 失败 ' + fmt(acc.error_count||0)"></div>
+                    </td>
+
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap;justify-content:flex-end">
+                        <button type="button" class="switch" :class="acc.manual_disabled ? '' : 'on'"
+                                @click="toggleAccountDisabled(acc)"
+                                :title="acc.manual_disabled ? '点击启用账号（同时清除自动禁用状态）' : '点击手动禁用账号'"
+                                :aria-label="acc.manual_disabled ? '启用账号' : '禁用账号'"></button>
+                        <button class="btn btn-ghost btn-sm" @click="probeAccount(acc)" :disabled="probingId===acc.id || acc.manual_disabled"
+                                :title="acc.manual_disabled ? '手动禁用的账号不会参与探测' : '立即探测额度与凭证'">
+                          <span class="spin" x-show="probingId===acc.id"></span>
+                          <span x-show="probingId!==acc.id">探测</span>
+                        </button>
+                        <button class="btn btn-ghost btn-sm" @click="editAccountNote(acc)">备注</button>
+                        <button class="btn btn-ghost btn-sm" style="color:var(--destructive)" @click="deleteAccount(acc)">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="empty" x-show="poolLoaded && !accounts.length">
+            <span class="ic ic-lg" x-html="ic('token')"></span>
+            暂无账号，点击右上角添加第一个账号
+          </div>
+        </div>
+
+        <!-- ═══ 每日签到 ═══ -->
+        <div class="card" x-show="accounts.length">
+          <div class="card-head">
+            <h3>每日签到</h3>
+            <div class="spacer"></div>
+            <span class="muted-xs" x-text="'开启自动签到的账号会在每天设定时间（默认 ' + defaultCheckinTime + '）自动领取积分'"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>账号</th><th>自动签到</th><th>签到时间</th><th>最近结果</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody>
+                <template x-for="acc in accounts" :key="'checkin-'+acc.id">
+                  <tr>
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap">
+                        <span x-text="acc.note || acc.pat_masked"></span>
+                        <span class="badge" :class="acc.region==='global'?'badge-info':'badge-muted'" x-text="regionBadge(acc.region)"></span>
+                      </div>
+                    </td>
+                    <td>
+                      <button type="button" class="switch" :class="acc.auto_checkin ? 'on' : ''" @click="toggleAutoCheckin(acc)" aria-label="自动签到"></button>
+                    </td>
+                    <td>
+                      <input class="input input-sm mono" type="time" style="width:126px"
+                             :value="acc.checkin_time || ''"
+                             :placeholder="defaultCheckinTime"
+                             @change="setCheckinTime(acc, $event)"
+                             :title="'留空则使用默认时间 ' + defaultCheckinTime">
+                    </td>
+                    <td>
+                      <span class="badge" :class="checkinStatusClass(acc)" x-text="checkinStatus(acc)" :title="acc.last_checkin_msg || ''"></span>
+                      <span class="muted-xs" x-show="acc.last_checkin_at" x-text="acc.last_checkin_at ? ts(acc.last_checkin_at) : ''"></span>
+                    </td>
+                    <td style="text-align:right">
+                      <button class="btn btn-ghost btn-sm" @click="checkinAccount(acc)" :disabled="checkingInId===acc.id">
+                        <span class="spin" x-show="checkingInId===acc.id"></span>
+                        <span x-show="checkingInId!==acc.id">签到</span>
+                      </button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ═══ 号池调度设置卡片 ═══ -->
+        <div class="card">
+          <div class="card-head">
+            <h3>号池调度设置</h3>
+            <div class="spacer"></div>
+            <span class="muted-xs">严格按区路由：国区无前缀，国际区走 <code class="mono">gl/</code> 前缀</span>
+          </div>
+
+          <div class="form-row">
+            <label class="label">
+              <span>调度策略</span>
+              <span class="env-badge" x-show="isPoolEnvPinned('pool_strategy')">环境变量锁定</span>
+            </label>
+            <select class="input select select-offset" x-model="poolSettings.pool_strategy" :disabled="isPoolEnvPinned('pool_strategy')">
+              <option value="reset_first">临近重置优先（reset_first · 默认）— 优先消耗有周期余量且最早重置的账号</option>
+              <option value="balanced">均衡分摊（balanced）— 按在途并发与活跃会话均衡分配</option>
+              <option value="credits_first">高余额优先（credits_first）— 优先使用总余额最高的账号</option>
+            </select>
+          </div>
+
+          <div class="form-grid c2">
+            <div class="form-row">
+              <label class="label">
+                <span>会话粘性 TTL（分钟）</span>
+                <span class="env-badge" x-show="isPoolEnvPinned('pool_session_ttl_minutes')">环境变量锁定</span>
+              </label>
+              <input class="input" type="number" min="5" max="1440" step="1"
+                     x-model.number="poolSettings.pool_session_ttl_minutes"
+                     :disabled="isPoolEnvPinned('pool_session_ttl_minutes')">
+              <p class="field-hint">范围 5–1440 分钟（默认 180）。同会话同模型优先命中粘性账号，满载时自动溢出空闲号。</p>
+            </div>
+
+            <div class="form-row">
+              <label class="label">
+                <span>换号重试上限（次）</span>
+                <span class="env-badge" x-show="isPoolEnvPinned('pool_max_retry')">环境变量锁定</span>
+              </label>
+              <input class="input" type="number" min="0" max="5" step="1"
+                     x-model.number="poolSettings.pool_max_retry"
+                     :disabled="isPoolEnvPinned('pool_max_retry')">
+              <p class="field-hint">范围 0–5 次（默认 2）。遇到凭证失效 / 额度耗尽 / 10605 / 429 时换号重试。</p>
+            </div>
+          </div>
+
+          <div class="form-grid c2">
+            <div class="form-row">
+              <label class="label">
+                <span>模型冷却截断上限（分钟）</span>
+                <span class="env-badge" x-show="isPoolEnvPinned('pool_cool_max_minutes')">环境变量锁定</span>
+              </label>
+              <input class="input" type="number" min="5" max="2880" step="1"
+                     x-model.number="poolSettings.pool_cool_max_minutes"
+                     :disabled="isPoolEnvPinned('pool_cool_max_minutes')">
+              <p class="field-hint">范围 5–2880 分钟（默认 360）。防止上游返回超长 Retry-After 把模型锁死过久。</p>
+            </div>
+
+            <div class="form-row">
+              <label class="label">
+                <span>定时额度探测间隔（分钟）</span>
+                <span class="env-badge" x-show="isPoolEnvPinned('probe_interval_minutes')">环境变量锁定</span>
+              </label>
+              <input class="input" type="number" min="10" max="1440" step="1"
+                     x-model.number="poolSettings.probe_interval_minutes"
+                     :disabled="isPoolEnvPinned('probe_interval_minutes')">
+              <p class="field-hint">范围 10–1440 分钟（默认 60）。后台错峰探测非手动禁用账号，自动恢复已重置额度。</p>
+            </div>
+          </div>
+
+          <div class="action-row">
+            <div class="spacer"></div>
+            <button class="btn btn-sm" @click="savePoolSettings()" :disabled="loading">
+              <span class="spin" x-show="loading"></span>
+              <span x-show="!loading">保存号池设置</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+<!-- ═══ 添加账号弹窗 ═══ -->
+<template x-if="accountModal">
+  <div class="overlay" @click.self="accountModal=false">
+    <form class="modal" @submit.prevent="createAccount()">
+      <div class="modal-title">添加账号</div>
+      <p class="modal-msg">填入 Qoder 个人访问令牌（PAT）。添加后立即加入对应区域的号池调度。</p>
+      <div class="form-row"><label class="label">令牌（PAT）</label><input class="input mono" x-model="accountForm.pat" placeholder="pt-..." autocomplete="off"></div>
+      <div class="form-row">
+        <label class="label">区域</label>
+        <select class="input select select-offset" x-model="accountForm.region">
+          <option value="cn">国区（qoder.com.cn · 无前缀模型）</option>
+          <option value="global">国际区（qoder.sh · gl/ 前缀模型）</option>
+        </select>
+        <p class="field-hint">令牌所属区域必须匹配，否则探测/请求会报凭证无效。</p>
+      </div>
+      <div class="form-row"><label class="label">备注</label><input class="input" x-model="accountForm.note" placeholder="可选描述（如：主力 Pro 号）" autocomplete="off"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary btn-sm" @click="accountModal=false">取消</button>
+        <button type="submit" class="btn btn-sm" :disabled="loading">
+          <span class="spin" x-show="loading"></span>
+          <span x-show="!loading">添加</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</template>
+
+<!-- ═══ 编辑备注弹窗 ═══ -->
+<template x-if="noteModal">
+  <div class="overlay" @click.self="noteModal=false">
+    <form class="modal" @submit.prevent="saveAccountNote()">
+      <div class="modal-title">编辑备注</div>
+      <div class="form-row"><label class="label">备注</label><input class="input" x-model="noteForm.note" placeholder="可选描述" autocomplete="off"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary btn-sm" @click="noteModal=false">取消</button>
+        <button type="submit" class="btn btn-sm" :disabled="loading">保存</button>
+      </div>
+    </form>
+  </div>
+</template>

@@ -1,0 +1,105 @@
+      <section x-cloak class="space">
+        <header class="page-head">
+          <h1>日志</h1>
+          <div class="page-actions">
+            <span class="muted-xs">仅记录请求元信息（模型、区域、账号、密钥、用量、状态与错误），不保存对话内容</span>
+            <span class="muted-xs" x-text="'共 ' + fmt(logTotal) + ' 条'"></span>
+            <button class="btn btn-secondary btn-sm" @click="loadLogs(logPage)" :disabled="loading">
+              <span class="ic" x-html="ic('refresh')"></span>刷新
+            </button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="filters">
+            <input class="input input-sm" style="width:170px" x-model="logFilter.model" @input="loadLogsDebounced()" placeholder="模型（模糊匹配）">
+            <select class="select select-sm" style="width:118px" x-model="logFilter.region" @change="loadLogs(1)">
+              <option value="">全部区域</option>
+              <option value="cn">国区 CN</option>
+              <option value="global">国际区 GL</option>
+            </select>
+            <select class="select select-sm" style="width:150px" x-model="logFilter.account_id" @change="loadLogs(1)">
+              <option value="">全部账号</option>
+              <template x-for="a in accounts" :key="'log-acc-'+a.id">
+                <option :value="a.id" x-text="(a.note || a.pat_masked || a.id) + ' (' + regionBadge(a.region) + ')'"></option>
+              </template>
+            </select>
+            <select class="select select-sm" style="width:140px" x-model="logFilter.key_id" @change="loadLogs(1)">
+              <option value="">全部密钥</option>
+              <template x-for="k in keys" :key="'log-key-'+k.id">
+                <option :value="k.id" x-text="k.note || k.id"></option>
+              </template>
+            </select>
+            <select class="select select-sm" style="width:120px" x-model="logFilter.status" @change="loadLogs(1)">
+              <option value="">全部状态</option>
+              <option value="error">仅失败</option>
+              <option value="200">200</option>
+              <option value="400">400</option>
+              <option value="429">429</option>
+              <option value="499">499</option>
+              <option value="500">500</option>
+              <option value="502">502</option>
+              <option value="503">503</option>
+            </select>
+          </div>
+
+          <div class="table-wrap" x-show="logs.length">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>模型</th>
+                  <th>区域</th>
+                  <th>账号</th>
+                  <th>密钥</th>
+                  <th>流式</th>
+                  <th>输入 / 输出 / 总计</th>
+                  <th style="text-align:right">Credits</th>
+                  <th style="text-align:right">耗时</th>
+                  <th>状态</th>
+                  <th>错误</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="l in logs" :key="l.id">
+                  <tr>
+                    <td class="muted-xs" x-text="ts(l.created_at,true)"></td>
+                    <td>
+                      <button type="button" class="model-copy-btn" x-show="l.model"
+                              @click="copy(String(l.model||'').toLowerCase(), '已复制模型 ID：'+String(l.model||'').toLowerCase())"
+                              title="点击复制模型 ID">
+                        <span x-text="String(l.model||'').toLowerCase()"></span>
+                      </button>
+                      <span class="muted-xs" x-show="!l.model">—</span>
+                    </td>
+                    <td>
+                      <span class="badge" :class="l.region==='global'?'badge-info':'badge-muted'"
+                            x-text="l.region ? regionBadge(l.region) : '—'"></span>
+                    </td>
+                    <td class="muted-xs" x-text="l.account_note || (l.account_id ? l.account_id.slice(0,8) : '—')"></td>
+                    <td class="muted-xs" x-text="l.key_note || l.key_id || '—'"></td>
+                    <td class="muted-xs" x-text="l.stream ? '流式' : '非流'"></td>
+                    <td class="muted-xs mono" x-text="(l.prompt_tokens||0) + ' / ' + (l.completion_tokens||0) + ' / ' + (l.total_tokens||0)"></td>
+                    <td style="text-align:right" class="muted-xs" x-text="l.credits ? fmtCredits(l.credits) : '—'"></td>
+                    <td style="text-align:right" class="muted-xs" x-text="l.duration_ms!=null && l.duration_ms>0 ? l.duration_ms+'ms' : '—'"></td>
+                    <td>
+                      <span class="badge" :class="(l.status_code>=400 || l.error_msg) ? 'badge-err' : 'badge-ok'"
+                            x-text="l.status_code || '—'"></span>
+                    </td>
+                    <td class="muted-xs wrap" style="max-width:260px" :title="l.error_msg" x-text="l.error_msg"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="empty" x-show="!logs.length">
+            <span class="ic ic-lg" x-html="ic('logs')"></span>暂无日志，请求处理完成后会自动记录
+          </div>
+
+          <div class="pager" x-show="logTotal>0">
+            <button class="btn btn-ghost btn-icon btn-sm" @click="loadLogs(logPage-1)" :disabled="logPage<=1" x-html="ic('chevronL')"></button>
+            <span x-text="logPage+' / '+Math.max(1,Math.ceil(logTotal/logPageSize))+' 页'"></span>
+            <button class="btn btn-ghost btn-icon btn-sm" @click="loadLogs(logPage+1)" :disabled="logPage>=Math.ceil(logTotal/logPageSize)" x-html="ic('chevronR')"></button>
+          </div>
+        </div>
+      </section>

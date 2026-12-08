@@ -1,0 +1,219 @@
+      <section x-cloak class="space">
+        <header class="page-head">
+          <h1>设置</h1>
+          <div class="page-actions">
+            <button class="btn btn-sm" @click="saveConfig()" :disabled="loading">
+              <span class="spin" x-show="loading"></span>
+              <span class="ic" x-show="!loading" x-html="ic('check')"></span>保存配置
+            </button>
+          </div>
+        </header>
+
+        <div class="grid settings-grid">
+          <div class="space">
+            <!-- 服务器配置 -->
+            <div class="card">
+              <div class="card-head"><h3>服务器配置</h3></div>
+              <div class="form-grid c2">
+                <div class="form-row">
+                  <label class="label">
+                    <span>主机</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('host')">环境变量锁定</span>
+                  </label>
+                  <input class="input" x-model="config.host" placeholder="0.0.0.0" autocomplete="off" :disabled="isConfigEnvPinned('host')">
+                </div>
+                <div class="form-row">
+                  <label class="label">
+                    <span>端口</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('port')">环境变量锁定</span>
+                  </label>
+                  <input class="input" type="number" min="1" max="65535" x-model.number="config.port" placeholder="10081" :disabled="isConfigEnvPinned('port')">
+                </div>
+              </div>
+              <p class="field-hint">配置监听地址和端口，修改主机或端口后需要重启服务生效；其余热配置保存后立即生效。</p>
+              <p class="field-hint" style="color:var(--warn-fg)" x-show="configHint" x-text="configHint"></p>
+            </div>
+
+            <!-- 超时与并发配置 -->
+            <div class="card">
+              <div class="card-head"><h3>超时与并发</h3></div>
+              <div class="form-grid c3">
+                <div class="form-row">
+                  <label class="label">
+                    <span>Chat 超时（秒）</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('chat_timeout_seconds')">环境变量</span>
+                  </label>
+                  <input class="input" type="number" min="1" max="3600" x-model.number="config.chat_timeout_seconds" placeholder="120" :disabled="isConfigEnvPinned('chat_timeout_seconds')">
+                </div>
+                <div class="form-row">
+                  <label class="label">
+                    <span>流空闲超时（秒）</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('idle_timeout_seconds')">环境变量</span>
+                  </label>
+                  <input class="input" type="number" min="1" max="3600" x-model.number="config.idle_timeout_seconds" placeholder="300" :disabled="isConfigEnvPinned('idle_timeout_seconds')">
+                </div>
+                <div class="form-row">
+                  <label class="label">
+                    <span>单号最大并发</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('max_concurrency')">环境变量</span>
+                  </label>
+                  <input class="input" type="number" min="1" max="32" x-model.number="config.max_concurrency" placeholder="1" :disabled="isConfigEnvPinned('max_concurrency')">
+                </div>
+              </div>
+              <p class="field-hint">Chat 超时（1–3600s）限制上游响应头等待；流空闲超时（1–3600s）限制流式无数据间隔；单号最大并发（1–32，默认 1）超出时自动溢出同区空闲号。</p>
+            </div>
+
+            <!-- 日志配置 -->
+            <div class="card">
+              <div class="card-head"><h3>日志保留</h3></div>
+              <div class="form-grid c2">
+                <div class="form-row">
+                  <label class="label">
+                    <span>日志保留（天）</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('log_retention_days')">环境变量</span>
+                  </label>
+                  <input class="input" type="number" min="1" max="3650" x-model.number="config.log_retention_days" placeholder="90" :disabled="isConfigEnvPinned('log_retention_days')">
+                </div>
+                <div class="form-row">
+                  <label class="label">
+                    <span>日志条数上限</span>
+                    <span class="env-badge" x-show="isConfigEnvPinned('log_max_entries')">环境变量</span>
+                  </label>
+                  <input class="input" type="number" min="100" max="50000" x-model.number="config.log_max_entries" placeholder="2000" :disabled="isConfigEnvPinned('log_max_entries')">
+                </div>
+              </div>
+              <p class="field-hint">请求日志仅存元信息，保存在 SQLite；超期或超量（100–50000 条）的最旧日志会被定时清理。</p>
+            </div>
+
+            <!-- 跨域（CORS） -->
+            <div class="card">
+              <div class="card-head">
+                <h3>跨域（CORS）</h3>
+                <span class="env-badge" x-show="isCorsEnvPinned">环境变量锁定</span>
+              </div>
+              <div class="switch-row">
+                <span class="sw-label">允许浏览器跨域调用 API</span>
+                <button type="button" class="switch" :class="config.cors_enabled ? 'on' : ''"
+                        @click="config.cors_enabled = !config.cors_enabled"
+                        :disabled="isCorsEnvPinned" aria-label="启用跨域"></button>
+              </div>
+              <div class="form-row">
+                <label class="label">允许的来源</label>
+                <input class="input" x-model="config.cors_origins" placeholder="https://app.example.com 或 *"
+                       autocomplete="off" :disabled="isCorsEnvPinned">
+              </div>
+              <p class="field-hint">仅作用于 /v1/* 与 /health；多个完整 Origin 用逗号分隔，填 * 允许任意来源。</p>
+            </div>
+
+            <!-- 签到配置 -->
+            <div class="card">
+              <div class="card-head"><h3>签到配置</h3></div>
+              <div class="form-row">
+                <label class="label">
+                  <span>默认签到时间</span>
+                  <span class="env-badge" x-show="isConfigEnvPinned('default_checkin_time')">环境变量锁定</span>
+                </label>
+                <input class="input" type="time" x-model="config.default_checkin_time" placeholder="10:15" :disabled="isConfigEnvPinned('default_checkin_time')">
+                <p class="field-hint">开启「自动签到」且未单独设置时间的账号，会在每天此时间自动领取积分（服务器本地时间）。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="space">
+            <!-- 思考等级处理卡片（D21） -->
+            <div class="card">
+              <div class="card-head">
+                <h3>思考等级处理</h3>
+                <span class="muted-xs">reasoning_effort 校验与吸附策略</span>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-label">
+                    启用思考等级校验 / 吸附
+                    <span class="env-badge" x-show="isConfigEnvPinned('reasoning_guard_enabled')">环境变量锁定</span>
+                  </div>
+                  <p class="field-hint">开启后按目标模型支持的档位校验/吸附；关闭则原样透传客户端参数给上游。</p>
+                </div>
+                <button type="button" class="switch" :class="config.reasoning_guard_enabled ? 'on' : ''"
+                        @click="config.reasoning_guard_enabled = !config.reasoning_guard_enabled"
+                        :disabled="isConfigEnvPinned('reasoning_guard_enabled')"
+                        aria-label="启用思考等级校验或吸附"></button>
+              </div>
+
+              <div class="form-row">
+                <label class="label">
+                  <span>档位不匹配处理模式</span>
+                  <span class="env-badge" x-show="isConfigEnvPinned('reasoning_mismatch_mode')">环境变量锁定</span>
+                </label>
+                <div class="radio-group" role="radiogroup" aria-label="思考等级不匹配处理模式">
+                  <label class="radio-card"
+                         :class="{'is-selected': config.reasoning_mismatch_mode==='snap_up', 'is-disabled': !config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')}">
+                    <input type="radio" name="reasoning_mismatch_mode" value="snap_up"
+                           x-model="config.reasoning_mismatch_mode"
+                           :disabled="!config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')">
+                    <div>
+                      <div class="radio-title">向上吸附（snap_up · 默认）</div>
+                      <div class="radio-desc">请求档位不在模型支持列表时，自动匹配不低于它的最小档位（超出上限时落到最高档）。</div>
+                    </div>
+                  </label>
+                  <label class="radio-card"
+                         :class="{'is-selected': config.reasoning_mismatch_mode==='snap_down', 'is-disabled': !config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')}">
+                    <input type="radio" name="reasoning_mismatch_mode" value="snap_down"
+                           x-model="config.reasoning_mismatch_mode"
+                           :disabled="!config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')">
+                    <div>
+                      <div class="radio-title">向下吸附（snap_down）</div>
+                      <div class="radio-desc">请求档位不在模型支持列表时，自动匹配不超过它的最大档位（低于下限时落到最低档）。</div>
+                    </div>
+                  </label>
+                  <label class="radio-card"
+                         :class="{'is-selected': config.reasoning_mismatch_mode==='strict', 'is-disabled': !config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')}">
+                    <input type="radio" name="reasoning_mismatch_mode" value="strict"
+                           x-model="config.reasoning_mismatch_mode"
+                           :disabled="!config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_mismatch_mode')">
+                    <div>
+                      <div class="radio-title">严格校验（strict）</div>
+                      <div class="radio-desc">请求档位与目标模型支持列表不匹配时直接返回 400 invalid_request_error。</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div class="switch-row" style="padding-bottom:2px">
+                <div>
+                  <div class="sw-label">
+                    不支持关闭思考时自动吸附到最低档
+                    <span class="env-badge" x-show="isConfigEnvPinned('reasoning_none_fallback')">环境变量锁定</span>
+                  </div>
+                  <p class="field-hint">当强制思考模型收到 <code class="mono">none</code> / <code class="mono">enable_thinking:false</code> 时，开启则吸附到最低支持档位；关闭则直接报 400。</p>
+                </div>
+                <button type="button" class="switch" :class="config.reasoning_none_fallback ? 'on' : ''"
+                        @click="config.reasoning_none_fallback = !config.reasoning_none_fallback"
+                        :disabled="!config.reasoning_guard_enabled || isConfigEnvPinned('reasoning_none_fallback')"
+                        aria-label="不支持关闭思考时自动吸附到最低档"></button>
+              </div>
+            </div>
+
+            <!-- 修改管理密码 -->
+            <div class="card">
+              <div class="card-head">
+                <h3>修改管理密码</h3>
+                <span class="env-badge" x-show="isConfigEnvPinned('admin_password_hash')">环境变量锁定</span>
+              </div>
+              <div class="form-grid c2">
+                <div class="form-row"><label class="label">当前密码</label><input class="input" type="password" x-model="pwForm.current_password" placeholder="当前密码" autocomplete="current-password" :disabled="isConfigEnvPinned('admin_password_hash')"></div>
+                <div class="form-row"><label class="label">新密码</label><input class="input" type="password" x-model="pwForm.new_password" placeholder="新密码" autocomplete="new-password" :disabled="isConfigEnvPinned('admin_password_hash')"></div>
+              </div>
+              <div class="action-row">
+                <div class="spacer"></div>
+                <button class="btn btn-sm" @click="savePassword()" :disabled="loading || isConfigEnvPinned('admin_password_hash')">
+                  <span class="spin" x-show="loading"></span>
+                  <span x-show="!loading">修改密码</span>
+                </button>
+              </div>
+              <p class="field-hint">修改管理控制台的登录密码；由环境变量 QODER_ADMIN_PASSWORD 管理时无法在面板中修改。</p>
+            </div>
+          </div>
+        </div>
+      </section>

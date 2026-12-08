@@ -1,0 +1,120 @@
+      <section x-cloak class="space">
+        <header class="page-head">
+          <h1>模型</h1>
+          <div class="page-actions">
+            <button class="btn btn-sm" @click="refreshModels()" :disabled="catalog.refreshing || catalog.loading">
+              <span class="spin" x-show="catalog.refreshing"></span>
+              <span class="ic" x-show="!catalog.refreshing" x-html="ic('refresh')"></span>手动刷新模型
+            </button>
+          </div>
+        </header>
+
+        <!-- 各区目录状态概览 -->
+        <div class="region-status-bar">
+          <template x-for="rs in regionStatusList" :key="rs.region">
+            <div class="region-status-card">
+              <div class="row" style="gap:8px">
+                <span class="badge" :class="rs.region==='global'?'badge-info':'badge-muted'" x-text="rs.region==='global'?'国际区 (gl/)':'国区 (无前缀)'"></span>
+                <span class="badge" :class="rs.has_accounts ? (rs.last_error ? 'badge-err' : 'badge-ok') : 'badge-muted'"
+                      x-text="!rs.has_accounts ? '未配置账号' : (rs.last_error ? '刷新异常' : (rs.count>0 ? rs.count+' 个模型' : '待拉取'))"></span>
+                <div class="spacer"></div>
+                <span class="muted-xs" x-text="rs.fetched_at && ts(rs.fetched_at)!=='—' ? '更新于 ' + ts(rs.fetched_at, true) : '尚未拉取'"></span>
+              </div>
+              <p class="field-hint" style="margin-top:2px;color:var(--err-fg)" x-show="rs.last_error" x-text="'最近错误：' + rs.last_error"></p>
+            </div>
+          </template>
+        </div>
+
+        <!-- 筛选工具栏 + 能力详情表 -->
+        <div class="card">
+          <div class="filters">
+            <div class="seg seg-sm" role="tablist" aria-label="区域筛选">
+              <button type="button" class="seg-btn" role="tab" :class="{'is-active':modelRegionFilter==='all'}" @click="modelRegionFilter='all'">全部</button>
+              <button type="button" class="seg-btn" role="tab" :class="{'is-active':modelRegionFilter==='cn'}" @click="modelRegionFilter='cn'">国区</button>
+              <button type="button" class="seg-btn" role="tab" :class="{'is-active':modelRegionFilter==='global'}" @click="modelRegionFilter='global'">国际区</button>
+            </div>
+            <input class="input input-sm" style="width:220px" x-model="modelKeyword" placeholder="搜索模型 ID、名称或标签…">
+            <div class="spacer"></div>
+            <span class="muted-xs" x-text="'共 ' + filteredModels.length + ' 个模型 · 点击模型 ID 复制'"></span>
+          </div>
+
+          <div class="table-wrap" x-show="!catalog.loading && filteredModels.length">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型 ID</th>
+                  <th>区域</th>
+                  <th>倍率</th>
+                  <th>最大上下文</th>
+                  <th>最大输出</th>
+                  <th>思考等级</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="m in filteredModels" :key="m.region + ':' + canonicalModelID(m)">
+                  <tr>
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:nowrap">
+                        <button type="button" class="model-copy-btn"
+                                @click="copy(canonicalModelID(m), '已复制模型 ID：' + canonicalModelID(m))"
+                                :title="'点击复制：' + canonicalModelID(m)">
+                          <span x-text="canonicalModelID(m)"></span>
+                          <span class="ic ic-sm" x-html="ic('copy')"></span>
+                        </button>
+                        <span class="badge badge-ok" x-show="m.is_new">NEW</span>
+                        <span class="badge badge-ok" x-show="m.is_free">限免</span>
+                        <span class="badge badge-info" x-show="m.is_vl">VL</span>
+                      </div>
+                      <div class="muted-xs" x-show="m.display_name || m.key"
+                           x-text="(m.display_name || '') + (m.key ? ' · ' + m.key : '')"></div>
+                    </td>
+                    <td>
+                      <span class="badge" :class="m.region==='global'?'badge-info':'badge-muted'" x-text="regionText(m.region)"></span>
+                    </td>
+                    <td>
+                      <span class="badge"
+                            :class="(m.is_free || (m.has_price && Number(m.price_factor)===0)) ? 'badge-ok' : 'badge-muted'"
+                            x-text="modelPriceText(m, true)"></span>
+                    </td>
+                    <td>
+                      <span class="mono"
+                            :title="(m.context_options && m.context_options.length) ? ('可选上下文档位：' + m.context_options.join(' / ')) : ''"
+                            x-text="fmtModelTokens(m.max_input_tokens)"></span>
+                      <span class="muted-xs" x-show="m.context_options && m.context_options.length"
+                            :title="'可选档位：' + (m.context_options||[]).join(' / ')"
+                            x-text="'(' + (m.context_options||[]).join('/') + ')'"></span>
+                    </td>
+                    <td>
+                      <span class="mono" x-text="m.max_output_tokens > 0 ? fmtModelTokens(m.max_output_tokens) : '—'"></span>
+                    </td>
+                    <td>
+                      <template x-if="!m.thinking || !m.thinking.has_config">
+                        <span class="muted-xs">—</span>
+                      </template>
+                      <template x-if="m.thinking && m.thinking.has_config">
+                        <div class="row" style="gap:6px;flex-wrap:wrap">
+                          <span class="badge" :class="m.thinking.can_disable ? 'badge-muted' : 'badge-warn'"
+                                x-text="m.thinking.can_disable ? '可关闭' : '强制思考'"></span>
+                          <div class="effort-pills" x-show="m.thinking.efforts && m.thinking.efforts.length">
+                            <template x-for="ef in (m.thinking.efforts||[])" :key="ef">
+                              <span class="effort-pill"
+                                    :class="{'is-default': ef === m.thinking.default_effort}"
+                                    x-text="ef === m.thinking.default_effort ? ef + '★' : ef"></span>
+                            </template>
+                          </div>
+                        </div>
+                      </template>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="empty" x-show="!catalog.loading && !filteredModels.length">
+            <span class="ic ic-lg" x-html="ic('box')"></span>
+            <span x-text="allModelsList.length ? '没有匹配筛选条件的模型' : '暂无可用模型，请先在「账号」页添加账号或点击右上角「手动刷新模型」'"></span>
+          </div>
+          <div class="empty" x-show="catalog.loading"><span class="spin" style="width:18px;height:18px"></span>加载中…</div>
+        </div>
+      </section>
