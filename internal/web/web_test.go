@@ -119,6 +119,7 @@ func TestPagesRendered(t *testing.T) {
 		html := string(p.HTML)
 		for _, want := range []string{
 			`<body data-page="` + p.Key + `">`,
+			`href="/admin/assets/favicon.svg"`,
 			`href="/admin/assets/app.css"`,
 			`src="/admin/assets/app.js"`,
 			`src="/admin/assets/alpine.js"`,
@@ -229,6 +230,7 @@ func TestMountRoutes(t *testing.T) {
 		{http.MethodGet, "/admin/assets/app.js", http.StatusOK, ""},
 		{http.MethodGet, "/admin/assets/app.css", http.StatusOK, ""},
 		{http.MethodGet, "/admin/assets/alpine.js", http.StatusOK, ""},
+		{http.MethodGet, "/admin/assets/favicon.svg", http.StatusOK, ""},
 		{http.MethodGet, "/admin/assets/nope.js", http.StatusNotFound, ""},
 		{http.MethodGet, "/admin/assets/pages/keys.js", http.StatusNotFound, ""},
 		{http.MethodGet, "/nope", http.StatusNotFound, ""},
@@ -269,7 +271,7 @@ func TestHeadViaRouter(t *testing.T) {
 	_, mux := newTestRouter(t)
 	for _, path := range []string{
 		"/admin", "/admin/models", "/admin/accounts", "/admin/keys", "/admin/logs", "/admin/settings",
-		"/admin/assets/app.js", "/admin/assets/app.css", "/admin/assets/alpine.js",
+		"/admin/assets/app.js", "/admin/assets/app.css", "/admin/assets/alpine.js", "/admin/assets/favicon.svg",
 	} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
@@ -363,8 +365,9 @@ func TestNoSniffAndCaching(t *testing.T) {
 	}
 
 	types := map[string]string{
-		"/admin/assets/app.js":  "application/javascript; charset=utf-8",
-		"/admin/assets/app.css": "text/css; charset=utf-8",
+		"/admin/assets/app.js":      "application/javascript; charset=utf-8",
+		"/admin/assets/app.css":     "text/css; charset=utf-8",
+		"/admin/assets/favicon.svg": "image/svg+xml",
 	}
 	for path, ctype := range types {
 		rec := httptest.NewRecorder()

@@ -46,7 +46,7 @@ import (
 //go:embed shell.html pages/*.html
 var pageFS embed.FS
 
-//go:embed assets/app.css assets/app.js assets/alpine.js assets/pages/*.js
+//go:embed assets/app.css assets/app.js assets/alpine.js assets/favicon.svg assets/pages/*.js
 var assetFS embed.FS
 
 // Page 一个页面 key 对应一份预渲染产物。
@@ -138,8 +138,8 @@ func New(version string) (*Handler, error) {
 
 	h := &Handler{
 		pages:  make(map[string]*Page, len(pages)),
-		assets: make(map[string][]byte, 3),
-		etags:  make(map[string]string, 3),
+		assets: make(map[string][]byte, 4),
+		etags:  make(map[string]string, 4),
 	}
 
 	// 内容区：全部页面各包一层 .view 常驻同一文档，未激活的由 x-show 隐藏。
@@ -199,6 +199,7 @@ func New(version string) (*Handler, error) {
 		{"/admin/assets/app.css", "assets/app.css"},
 		{"/admin/assets/app.js", ""}, // 上面拼接好的 js
 		{"/admin/assets/alpine.js", "assets/alpine.js"},
+		{"/admin/assets/favicon.svg", "assets/favicon.svg"},
 	} {
 		body := js.Bytes()
 		if a.file != "" {
@@ -316,9 +317,12 @@ func (h *Handler) AssetHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "资源不存在")
 		return
 	}
-	if strings.HasSuffix(path, ".css") {
+	switch {
+	case strings.HasSuffix(path, ".css"):
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	} else {
+	case strings.HasSuffix(path, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
+	default:
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
